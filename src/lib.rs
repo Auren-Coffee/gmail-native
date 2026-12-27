@@ -26,7 +26,7 @@ pub mod sync;
 pub const APP_ID: &str = "io.github.gmailnative.GmailNative";
 pub const APP_NAME: &str = "Gmail Native";
 /// The project's home on GitHub, shown in Settings -> About.
-pub const REPOSITORY_URL: &str = "https://github.com/shlok2721-web/gmail-native";
+pub const REPOSITORY_URL: &str = "https://github.com/Auren-Coffee/gmail-native";
 
 /// Logging for both modes. Never logs tokens, message bodies or attachment contents.
 pub fn init_logging() {

@@ -5,8 +5,8 @@
   <summary>A small, security-focused native Gmail client for Linux, Windows and macOS</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>LicenseRef-PolyForm-Noncommercial-1.0.0</project_license>
-  <url type="homepage">https://github.com/shlok2721-web/gmail-native</url>
-  <url type="bugtracker">https://github.com/shlok2721-web/gmail-native/issues</url>
+  <url type="homepage">https://github.com/Auren-Coffee/gmail-native</url>
+  <url type="bugtracker">https://github.com/Auren-Coffee/gmail-native/issues</url>
   <description>
     <p>Gmail Native is a Gmail-only desktop client without a web view. Sign-in happens in
     your browser and the refresh token is kept in your system keyring. Mail is cached in an

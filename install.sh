@@ -11,7 +11,7 @@
 # to you, build from source (see README.md).
 set -euo pipefail
 
-REPO="shlok2721-web/gmail-native"
+REPO="Auren-Coffee/gmail-native"
 APP_ID="io.github.gmailnative.GmailNative"
 BIN_NAME="gmail-native"
 BIN_DIR="${HOME}/.local/bin"

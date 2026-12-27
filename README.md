@@ -156,12 +156,12 @@ into your home directory. No `sudo` or administrator rights.
 
 ```bash
 # Linux and macOS
-curl -fsSL https://raw.githubusercontent.com/shlok2721-web/gmail-native/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Auren-Coffee/gmail-native/main/install.sh | bash
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/shlok2721-web/gmail-native/main/install.ps1 -OutFile install.ps1
+irm https://raw.githubusercontent.com/Auren-Coffee/gmail-native/main/install.ps1 -OutFile install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
@@ -175,7 +175,7 @@ You need Rust **1.98 or newer**, a C compiler, `make` and `perl` (SQLCipher and 
 from source and linked in statically). No GTK, libadwaita or D-Bus development packages.
 
 ```bash
-git clone https://github.com/shlok2721-web/gmail-native
+git clone https://github.com/Auren-Coffee/gmail-native
 cd gmail-native
 cargo build --release --locked
 # the binary is target/release/gmail-native  (gmail-native.exe on Windows)

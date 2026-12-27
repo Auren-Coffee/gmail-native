@@ -10,7 +10,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$Repo    = 'shlok2721-web/gmail-native'
+$Repo    = 'Auren-Coffee/gmail-native'
 $Target  = 'windows-x86_64'
 $Archive = "gmail-native-$Target.zip"
 $Base    = "https://github.com/$Repo/releases/latest/download"
