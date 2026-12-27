@@ -1,1 +1,1 @@
-git@github.com:shlok2721-web/gmail-native.git
+git@github.com:Auren-Coffee/gmail-native.git
