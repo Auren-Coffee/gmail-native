@@ -374,9 +374,7 @@ impl Config {
         for email in &self.accounts {
             let email = email.trim();
             if !email.is_empty()
-                && !all
-                    .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(email))
+                && !all.iter().any(|existing| existing.eq_ignore_ascii_case(email))
             {
                 all.push(email.to_owned());
             }

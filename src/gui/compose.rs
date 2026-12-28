@@ -106,6 +106,7 @@ enum Confirm {
 struct RecipientBox {
     text: String,
     invalid: bool,
+    show_suggestions: bool,
 }
 
 impl RecipientBox {
@@ -113,6 +114,7 @@ impl RecipientBox {
         Self {
             text: crate::models::draft::format_address_list(list),
             invalid: false,
+            show_suggestions: false,
         }
     }
 }
@@ -608,8 +610,11 @@ impl Composer {
             .open(&mut open)
             .default_size([680.0, 560.0])
             .min_size([320.0, 300.0])
+            .max_size([920.0, 760.0])
             .collapsible(true)
             .resizable(true)
+            .vscroll(false)
+            .constrain(true)
             .anchor(
                 Align2::CENTER_CENTER,
                 [self.id as f32 * 14.0 % 70.0, self.id as f32 * 14.0 % 70.0],
@@ -737,9 +742,10 @@ impl Composer {
                 [52.0, 20.0],
                 egui::Label::new(RichText::new("Subject").weak()),
             );
+            let subject_width = ui.available_width().max(80.0);
             let subject = ui.add(
                 egui::TextEdit::singleline(&mut self.subject)
-                    .desired_width(f32::INFINITY)
+                    .desired_width(subject_width)
                     .frame(egui::Frame::NONE),
             );
             changed |= subject.changed();
@@ -779,16 +785,23 @@ impl Composer {
             ui.separator();
         }
 
-        // Body.
+        // Body. Keep both the ScrollArea and TextEdit bounded to finite dimensions:
+        // `auto_shrink([false, false])` with `desired_width(f32::INFINITY)` inside a
+        // resizable `egui::Window` causes the window to grow every frame until it fills
+        // the entire viewport.
         let editable = self.rich_html.is_none();
+        let body_height = ui.available_height().max(120.0);
+        let body_width = ui.available_width().max(120.0);
         egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
+            .id_salt(("compose-body-scroll", self.id))
+            .max_height(body_height)
+            .auto_shrink([true, true])
             .show(ui, |ui| {
                 let body = ui.add_enabled(
                     editable,
                     egui::TextEdit::multiline(&mut self.body)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(14)
+                        .desired_width(body_width)
+                        .desired_rows(10)
                         .lock_focus(true)
                         .frame(egui::Frame::NONE),
                 );
@@ -897,30 +910,68 @@ fn recipient_row(
         }
         if response.changed() {
             field.invalid = false;
+            field.show_suggestions = true;
             changed = true;
+        }
+        if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            field.show_suggestions = false;
         }
         extra(ui);
 
-        if response.has_focus() {
-            let (_, last) = split_last_token(&field.text);
-            let typed = last.trim_start_matches([',', ';', ' ', '\n']).trim();
-            if typed.chars().count() >= 1 {
-                let hits = contacts.borrow().suggest(typed, MAX_SUGGESTIONS);
-                if !hits.is_empty() {
-                    egui::Popup::from_response(&response)
-                        .open(true)
-                        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
-                        .show(|ui| {
-                            for hit in hits {
-                                let shown = format_address(&hit);
-                                if ui.selectable_label(false, &shown).clicked() {
-                                    let (head, _) = split_last_token(&field.text);
-                                    let head = head.to_owned();
-                                    field.text = format!("{head}{shown}, ");
-                                    changed = true;
-                                }
+        // Keep the popup open based on `field.show_suggestions` rather than `response.has_focus()`:
+        // clicking a contact removes focus from the TextEdit on mouse-down, so gating on
+        // `has_focus()` hid the popup before mouse-up and swallowed every click.
+        let (_, last) = split_last_token(&field.text);
+        let typed = last.trim_start_matches([',', ';', ' ', '\n']).trim();
+        let should_show = field.show_suggestions && typed.chars().count() >= 1;
+        if !should_show {
+            field.show_suggestions = false;
+        }
+        if should_show {
+            let hits = contacts.borrow().suggest(typed, MAX_SUGGESTIONS);
+            if hits.is_empty() {
+                field.show_suggestions = false;
+            } else {
+                let mut picked: Option<String> = None;
+                let popup_response = egui::Popup::from_response(&response)
+                    .open(true)
+                    .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+                    .show(|ui| {
+                        for hit in &hits {
+                            let shown = format_address(hit);
+                            if ui.selectable_label(false, &shown).clicked() {
+                                picked = Some(shown);
                             }
-                        });
+                        }
+                    });
+
+                if let Some(shown) = picked {
+                    let (head, _) = split_last_token(&field.text);
+                    let head = head.to_owned();
+                    let new_text = format!("{head}{shown}, ");
+                    let end_char = new_text.chars().count();
+                    field.text = new_text;
+                    field.invalid = false;
+                    field.show_suggestions = false;
+                    changed = true;
+                    // Return focus to the field and place the caret right after the inserted address.
+                    response.request_focus();
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
+                        let ccursor = egui::text::CCursor::new(end_char);
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
+                        state.store(ui.ctx(), response.id);
+                    }
+                } else if ui.input(|i| i.pointer.any_click()) {
+                    let clicked_pos = ui.input(|i| i.pointer.interact_pos());
+                    let inside_field = clicked_pos.is_some_and(|p| response.rect.contains(p));
+                    let inside_popup = popup_response
+                        .as_ref()
+                        .is_some_and(|pr| clicked_pos.is_some_and(|p| pr.response.rect.contains(p)));
+                    if !inside_field && !inside_popup {
+                        field.show_suggestions = false;
+                    }
                 }
             }
         }
