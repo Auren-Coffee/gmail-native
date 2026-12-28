@@ -966,9 +966,9 @@ fn recipient_row(
                 } else if ui.input(|i| i.pointer.any_click()) {
                     let clicked_pos = ui.input(|i| i.pointer.interact_pos());
                     let inside_field = clicked_pos.is_some_and(|p| response.rect.contains(p));
-                    let inside_popup = popup_response
-                        .as_ref()
-                        .is_some_and(|pr| clicked_pos.is_some_and(|p| pr.response.rect.contains(p)));
+                    let inside_popup = popup_response.as_ref().is_some_and(|pr| {
+                        clicked_pos.is_some_and(|p| pr.response.rect.contains(p))
+                    });
                     if !inside_field && !inside_popup {
                         field.show_suggestions = false;
                     }
