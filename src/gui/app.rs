@@ -600,14 +600,16 @@ impl Window {
     }
 
     /// Forgets the in-memory session and returns to the sign-in page. `forget_contacts`
-    /// also deletes the account's saved recipient suggestions (sign-out, expiry); switching
-    /// to another account keeps them for when the person comes back.
+    /// also deletes the account's saved recipient suggestions (sign-out only); an expired
+    /// sign-in or a switch to another account keeps them for when the person comes back.
     fn clear_session(&mut self, state: SignInState, wipe_cache: bool, forget_contacts: bool) {
         // Consent and decoded remote/inline image textures are scoped to the current
         // authenticated account and must not survive sign-out or token expiry.
         self.images.forget_all();
         self.avatars.clear();
         self.requested_photos.clear();
+        self.inbox.forget_photo_requests();
+        self.conversation.forget_photo_requests();
         self.stored_photos_loaded = false;
         let previous_session = self.session.take();
         let previous_email = previous_session
@@ -635,6 +637,12 @@ impl Window {
         if forget_contacts {
             if let Some(email) = &previous_email {
                 store::delete(&Config::contacts_path_for(email));
+                // The older file name could be shared with another address, so only
+                // remove it when what it holds is this account's.
+                let old = Config::old_contacts_path_for(email);
+                if !store::load(&old, email).is_empty() {
+                    store::delete(&old);
+                }
             }
         }
         *self.contacts.borrow_mut() = Contacts::default();
@@ -755,6 +763,10 @@ impl Window {
             }
         }
         let refresh = quiet && !was_loading;
+        self.inbox.emit(InboxInput::SetContext {
+            mailbox: self.mailbox.clone(),
+            searching: self.query.is_some(),
+        });
 
         let category = self.is_inbox_view().then_some(self.category);
         let query = ThreadQuery::for_view(&self.mailbox, category, self.query.as_deref());
@@ -1446,8 +1458,15 @@ impl Window {
         if ids.is_empty() {
             return;
         }
-        for id in &ids {
-            self.snoozes.snooze(id.as_str(), until.as_second());
+        // Only what got a local wake-up time may be archived.
+        let (ids, rejected): (Vec<ThreadId>, Vec<ThreadId>) = ids
+            .into_iter()
+            .partition(|id| self.snoozes.snooze(id.as_str(), until.as_second()));
+        if !rejected.is_empty() {
+            self.toast("Couldn't snooze: the snooze list is full. Nothing was archived for it.");
+        }
+        if ids.is_empty() {
+            return;
         }
         self.save_snoozes();
 
@@ -1898,7 +1917,10 @@ impl Window {
                 // Each account has its own files; an older single-account file is only a
                 // fallback for an account that has none yet.
                 *self.contacts.borrow_mut() = {
-                    let own = store::load(&Config::contacts_path_for(&email), &email);
+                    let mut own = store::load(&Config::contacts_path_for(&email), &email);
+                    if own.is_empty() {
+                        own = store::load(&Config::old_contacts_path_for(&email), &email);
+                    }
                     if own.is_empty() {
                         store::load(&Config::contacts_path(), &email)
                     } else {
@@ -1906,7 +1928,13 @@ impl Window {
                     }
                 };
                 self.snoozes = {
-                    let own = store::load_snoozes(&Config::snooze_path_for(&email), &email);
+                    let path = Config::snooze_path_for(&email);
+                    let mut own = store::load_snoozes(&path, &email);
+                    // Only when there is no new-style file yet: an emptied schedule must
+                    // not bring back the entries of the old one.
+                    if own.is_empty() && !path.exists() {
+                        own = store::load_snoozes(&Config::old_snooze_path_for(&email), &email);
+                    }
                     if own.is_empty() {
                         store::load_snoozes(&Config::snooze_path(), &email)
                     } else {
@@ -1954,7 +1982,7 @@ impl Window {
                 self.signin.emit(SignInInput::SetState(state));
             }
             WindowInput::SessionExpired(message) => {
-                self.clear_session(SignInState::Failed(message), true, true);
+                self.clear_session(SignInState::Failed(message), true, false);
             }
             WindowInput::SignOutRequested => {
                 let mut signed_out = None;
@@ -2375,6 +2403,9 @@ impl Window {
                     }
                 }
                 ComposeOutput::ReadyToSend(job) => self.schedule_send(*job, &sender),
+                ComposeOutput::DiscardFailed => {
+                    self.toast("Couldn't delete the draft. It is still in Drafts.");
+                }
                 ComposeOutput::Closed(id) => {
                     self.composers.retain(|c| c.id != id);
                     self.refresh_after_compose(&sender);
@@ -2411,7 +2442,7 @@ impl Window {
             WindowInput::SendFinished { job_id, result } => match result {
                 SendResult::Sent => self.send_succeeded(job_id, &sender),
                 SendResult::NotSent(error) if error.is_signed_out() => {
-                    self.clear_session(SignInState::Failed(error.user_message()), true, true);
+                    self.clear_session(SignInState::Failed(error.user_message()), true, false);
                 }
                 SendResult::NotSent(error) => {
                     self.send_failed(job_id, &error.user_message(), &sender)
@@ -2804,7 +2835,7 @@ impl Window {
                     self.clear_session(
                         SignInState::Failed(failure.unwrap_or_default()),
                         true,
-                        true,
+                        false,
                     );
                     return;
                 }

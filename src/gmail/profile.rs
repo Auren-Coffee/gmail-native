@@ -6,6 +6,8 @@
 //! `*.googleusercontent.com` for the image. A token granted before the scope existed simply
 //! gets a 401/403 here, which callers treat as "no photo".
 
+use std::time::Duration;
+
 use reqwest::Method;
 use serde::Deserialize;
 
@@ -33,6 +35,21 @@ pub fn is_google_image_url(url: &str) -> bool {
     })
 }
 
+/// A client for picture downloads: a redirect is only followed to another Google image host.
+fn picture_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .https_only(true)
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() < 3 && is_google_image_url(attempt.url().as_str()) {
+                attempt.follow()
+            } else {
+                attempt.error("redirect to a disallowed address")
+            }
+        }))
+        .build()?)
+}
+
 impl GmailClient {
     /// The URL of the account's profile picture, if it has one and the scope allows it.
     pub async fn profile_picture_url(&self) -> Result<Option<String>> {
@@ -54,18 +71,22 @@ impl GmailClient {
         if !is_google_image_url(url) {
             return Err(AppError::Decode);
         }
-        let response = self.http().get(url).send().await?;
+        let mut response = picture_client()?.get(url).send().await?;
         if !response.status().is_success() {
             return Err(AppError::Api {
                 status: response.status().as_u16(),
                 message: "profile picture unavailable".to_owned(),
             });
         }
-        let bytes = response.bytes().await?;
-        if bytes.len() > MAX_PICTURE_BYTES {
-            return Err(AppError::Decode);
+        // Read piece by piece so an oversized body is dropped as soon as it passes the cap.
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len() + chunk.len() > MAX_PICTURE_BYTES {
+                return Err(AppError::Decode);
+            }
+            bytes.extend_from_slice(&chunk);
         }
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
 }
 

@@ -7,7 +7,7 @@ use jiff::ZonedDateTime;
 
 use crate::config::Density;
 use crate::models::action::ThreadAction;
-use crate::models::label::{Category, Label, LabelEdit};
+use crate::models::label::{Category, Label, LabelEdit, Mailbox, SystemLabel};
 use crate::models::thread::{loaded_label, merge_refreshed, ThreadId, ThreadPage, ThreadSummary};
 
 use super::app::{OverlayTarget, WindowInput};
@@ -15,7 +15,7 @@ use super::icons;
 use super::images::Avatars;
 use super::msg::Tx;
 use super::theme;
-use super::widgets::{avatar, icon_button, icon_toggle};
+use super::widgets::{avatar, icon_button, icon_toggle, loading, placeholder};
 
 /// How close to the end of the list (in rows) loading the next batch starts.
 const LOOKAHEAD_ROWS: f32 = 12.0;
@@ -31,6 +31,11 @@ pub enum InboxInput {
     },
     SetLoadingMore(bool),
     SetLoading,
+    /// Which list is being shown, so an empty one can say something useful.
+    SetContext {
+        mailbox: Mailbox,
+        searching: bool,
+    },
     SetError(String),
     SetTabsVisible(bool),
     SetCategories(Vec<Category>),
@@ -79,6 +84,8 @@ pub struct Inbox {
     rows: Vec<Row>,
     view: View,
     error: String,
+    mailbox: Mailbox,
+    searching: bool,
     has_more: bool,
     loading_more: bool,
     asked_more: bool,
@@ -104,6 +111,8 @@ impl Inbox {
             rows: Vec::new(),
             view: View::Loading,
             error: String::new(),
+            mailbox: Mailbox::System(SystemLabel::Inbox),
+            searching: false,
             has_more: false,
             loading_more: false,
             asked_more: false,
@@ -187,6 +196,11 @@ impl Inbox {
         self.tx.emit(message);
     }
 
+    /// Sign-out or account switch: the photos have to be asked for again.
+    pub fn forget_photo_requests(&mut self) {
+        self.photos_requested.clear();
+    }
+
     pub fn emit(&mut self, input: InboxInput) {
         match input {
             InboxInput::ShowPage(page) => {
@@ -254,6 +268,10 @@ impl Inbox {
                 self.estimate = 0;
                 self.range.clear();
                 self.scroll_to_top = true;
+            }
+            InboxInput::SetContext { mailbox, searching } => {
+                self.mailbox = mailbox;
+                self.searching = searching;
             }
             InboxInput::SetError(message) => {
                 self.error = message;
@@ -401,28 +419,43 @@ impl Inbox {
         }
         ui.separator();
         match self.view {
-            View::Loading => {
-                ui.centered_and_justified(|ui| {
-                    ui.spinner();
-                });
-            }
-            View::Empty => {
-                ui.centered_and_justified(|ui| {
-                    ui.weak("Nothing here");
-                });
-            }
+            View::Loading => loading(ui, "Loading mail…"),
+            View::Empty => self.empty(ui),
             View::Error => {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
-                    ui.label(RichText::new("Couldn't load this view").strong());
-                    ui.label(&self.error);
-                    if ui.button("Try again").clicked() {
-                        self.out(WindowInput::Refresh);
-                    }
-                });
+                placeholder(
+                    ui,
+                    icons::WARNING_OCTAGON,
+                    "Couldn't load this view",
+                    &self.error,
+                    |ui| {
+                        if ui.button("Try again").clicked() {
+                            self.tx.emit(WindowInput::Refresh);
+                        }
+                    },
+                );
             }
             View::List => self.list(ui, avatars, density),
         }
+    }
+
+    fn empty(&self, ui: &mut Ui) {
+        // Every loaded row was archived or deleted, but the server still has older mail.
+        if self.has_more {
+            placeholder(
+                ui,
+                icons::ARROW_CLOCKWISE,
+                "That's all that was loaded",
+                "Refresh to bring in older mail.",
+                |ui| {
+                    if ui.button("Refresh").clicked() {
+                        self.out(WindowInput::Refresh);
+                    }
+                },
+            );
+            return;
+        }
+        let (icon, title, hint) = empty_message(&self.mailbox, self.searching);
+        placeholder(ui, icon, title, hint, |_| {});
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
@@ -688,6 +721,39 @@ impl Inbox {
     }
 }
 
+/// Icon, title and hint for a list with no conversations in it.
+fn empty_message(mailbox: &Mailbox, searching: bool) -> (&'static str, &'static str, &'static str) {
+    if searching {
+        return (
+            icons::MAGNIFYING_GLASS,
+            "No results",
+            "Try fewer or different words.",
+        );
+    }
+    let icon = icons::for_mailbox(mailbox);
+    let (title, hint) = match mailbox {
+        Mailbox::System(SystemLabel::Inbox) => {
+            ("You're all caught up", "New mail will show up here.")
+        }
+        Mailbox::System(SystemLabel::Starred) => (
+            "No starred conversations",
+            "Star one to find it here quickly.",
+        ),
+        Mailbox::System(SystemLabel::Snoozed) => (
+            "Nothing snoozed",
+            "Snoozed conversations wait here until their time.",
+        ),
+        Mailbox::System(SystemLabel::Sent) => ("No sent mail", ""),
+        Mailbox::System(SystemLabel::Drafts) => ("No drafts", ""),
+        Mailbox::System(SystemLabel::Important) => ("Nothing marked important", ""),
+        Mailbox::System(SystemLabel::AllMail) => ("No mail yet", ""),
+        Mailbox::System(SystemLabel::Spam) => ("No spam", "Nothing to worry about here."),
+        Mailbox::System(SystemLabel::Trash) => ("Trash is empty", ""),
+        Mailbox::User(_) => ("No conversations with this label", ""),
+    };
+    (icon, title, hint)
+}
+
 struct RowOutcome {
     clicked: bool,
     action: Option<ThreadAction>,
@@ -730,6 +796,14 @@ fn draw_row(
     } else if hover_t > 0.0 {
         let bg = visuals.widgets.hovered.bg_fill.gamma_multiply(hover_t);
         ui.painter().rect_filled(rect.shrink(1.5), 8.0, bg);
+    }
+    // The keyboard cursor gets its own mark, so it is not mistaken for a mouse hover.
+    if is_cursor {
+        let bar = egui::Rect::from_min_size(
+            rect.left_top() + Vec2::new(0.5, 6.0),
+            Vec2::new(2.5, (rect.height() - 12.0).max(0.0)),
+        );
+        ui.painter().rect_filled(bar, 1.5, theme::accent());
     }
     // A faint separator between rows gives the list structure without needing a background
     // color change.
@@ -800,7 +874,7 @@ fn draw_row(
     let weight = |text: String, unread: bool| {
         let t = RichText::new(text);
         if unread {
-            t.strong()
+            t.family(theme::bold_family()).strong()
         } else {
             t
         }
@@ -814,6 +888,13 @@ fn draw_row(
     let mut line = egui::text::LayoutJob::default();
     let strong = visuals.strong_text_color();
     let weak = visuals.weak_text_color();
+    // Same size as the sender beside it (the default format would be smaller).
+    let body_size = egui::TextStyle::Body.resolve(ui2.style()).size;
+    let subject_font = if thread.unread {
+        FontId::new(body_size, theme::bold_family())
+    } else {
+        FontId::proportional(body_size)
+    };
     let subject_color = if thread.unread {
         strong
     } else {
@@ -827,6 +908,7 @@ fn draw_row(
         },
         0.0,
         egui::TextFormat {
+            font_id: subject_font,
             color: subject_color,
             ..Default::default()
         },
@@ -836,6 +918,7 @@ fn draw_row(
             &format!("  –  {}", thread.snippet),
             0.0,
             egui::TextFormat {
+                font_id: FontId::proportional(body_size),
                 color: weak,
                 ..Default::default()
             },

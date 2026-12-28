@@ -247,7 +247,10 @@ impl GmailClient {
             // Not being able to list Google's own snoozes must not hide ours, unless the
             // problem is the session itself.
             Err(error) if error.is_signed_out() => return Err(error),
-            Err(_) => {}
+            Err(error) => tracing::warn!(
+                error = %error.user_message(),
+                "could not list Gmail's own snoozed conversations"
+            ),
         }
         threads.sort_by_key(|t| {
             (
@@ -428,7 +431,7 @@ fn addresses_in(thread: &ThreadResource) -> Vec<Address> {
 }
 
 pub fn conversation_from(thread: &ThreadResource, _me: &str) -> Conversation {
-    let messages = thread
+    let mut messages: Vec<MessageMeta> = thread
         .messages
         .iter()
         .map(|m| MessageMeta {
@@ -460,6 +463,8 @@ pub fn conversation_from(thread: &ThreadResource, _me: &str) -> Conversation {
             body: None,
         })
         .collect();
+    // Oldest first, like the cached copy, whatever order the API used.
+    messages.sort_by_key(|message| message.sent_at);
     let mut label_ids: Vec<LabelId> = Vec::new();
     for message in &thread.messages {
         for label in &message.label_ids {

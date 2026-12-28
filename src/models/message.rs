@@ -43,8 +43,19 @@ impl Address {
         let mut parts = Vec::new();
         let mut current = String::new();
         let (mut in_quotes, mut in_angle) = (false, false);
+        let mut escaped = false;
         for ch in raw.chars() {
+            // `\"` inside a quoted name is a literal quote, not the end of the name.
+            if escaped {
+                escaped = false;
+                current.push(ch);
+                continue;
+            }
             match ch {
+                '\\' if in_quotes => {
+                    escaped = true;
+                    current.push(ch);
+                }
                 '"' => {
                     in_quotes = !in_quotes;
                     current.push(ch);
@@ -101,6 +112,7 @@ pub fn parse_message_ids(value: &str) -> Vec<String> {
         ids.extend(
             value
                 .split_whitespace()
+                .map(|part| part.trim_matches(|c| c == '<' || c == '>'))
                 .filter(|part| part.contains('@'))
                 .map(str::to_owned),
         );

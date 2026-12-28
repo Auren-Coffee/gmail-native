@@ -325,20 +325,21 @@ impl ImageCache {
         if self.failed.contains(key) {
             return Loaded::Failed;
         }
-        let first = self
-            .shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .in_flight
-            .insert(key.to_owned());
+        let (first, epoch) = {
+            let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            (shared.in_flight.insert(key.to_owned()), shared.epoch)
+        };
         if first {
             let shared = self.shared.clone();
             let (key, data, ctx) = (key.to_owned(), data.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let image = decode(&data);
                 let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
-                shared.in_flight.remove(&key);
-                shared.decoded.insert(key, image);
+                // A sign-out or account switch since the request makes the result stale.
+                if shared.epoch == epoch {
+                    shared.in_flight.remove(&key);
+                    shared.decoded.insert(key, image);
+                }
                 drop(shared);
                 ctx.request_repaint();
             });

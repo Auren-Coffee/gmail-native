@@ -25,6 +25,38 @@ pub fn flat_until_hovered<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> 
     result
 }
 
+/// The large centred icon, title and hint shown when there is nothing to list or read.
+/// `actions` draws anything that belongs underneath, such as a retry button.
+pub fn placeholder(
+    ui: &mut Ui,
+    icon: &str,
+    title: &str,
+    hint: &str,
+    actions: impl FnOnce(&mut Ui),
+) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.25).max(24.0));
+        ui.label(RichText::new(icon).size(52.0).weak());
+        ui.add_space(6.0);
+        ui.label(RichText::new(title).size(19.0).strong());
+        if !hint.is_empty() {
+            ui.label(RichText::new(hint).weak());
+        }
+        ui.add_space(8.0);
+        actions(ui);
+    });
+}
+
+/// A centred spinner with a short note about what is being waited for.
+pub fn loading(ui: &mut Ui, what: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.3).max(24.0));
+        ui.add(egui::Spinner::new().size(28.0));
+        ui.add_space(8.0);
+        ui.label(RichText::new(what).weak());
+    });
+}
+
 /// A flat, square-ish icon button with a tooltip. Shows a soft rounded highlight on hover so
 /// it doesn't feel dead, while staying borderless at rest.
 pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str) -> Response {
@@ -194,8 +226,10 @@ fn parse_custom(
         t.next().and_then(|v| v.parse::<u32>().ok()),
         t.next().and_then(|v| v.parse::<u32>().ok()),
     );
+    // Leftover segments (`2026-12-28-x`, `08:00:99`) are a typing mistake, not ignorable.
+    let complete = d.next().is_none() && t.next().is_none();
     match (y, m, dd, h, min) {
-        (Some(y), Some(m), Some(dd), Some(h), Some(min)) => {
+        (Some(y), Some(m), Some(dd), Some(h), Some(min)) if complete => {
             snooze::custom_time(y, m, dd, h, min, now)
         }
         _ => Err("Enter the date as YYYY-MM-DD and the time as HH:MM."),

@@ -125,6 +125,7 @@ static NO_PHOTO: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 /// A looked-up sender photo is fetched again after a month.
 const SENDER_REFRESH_AFTER_SECS: i64 = 30 * 24 * 60 * 60;
 const MAX_SENDER_PHOTO_BYTES: usize = 512 * 1024;
+const MAX_NO_PHOTO: usize = 4096;
 
 /// Turns the Gravatar lookup on or off (the "Show sender photos" setting).
 pub fn set_online_lookup(enabled: bool) {
@@ -159,12 +160,18 @@ async fn fetch_gravatar(email: &str) -> Option<Vec<u8>> {
         "https://gravatar.com/avatar/{}?s=128&d=404",
         gravatar_hash(email)
     );
-    let response = client.get(url).send().await.ok()?;
+    let mut response = client.get(url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let bytes = response.bytes().await.ok()?;
-    (bytes.len() <= MAX_SENDER_PHOTO_BYTES).then(|| bytes.to_vec())
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > MAX_SENDER_PHOTO_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes)
 }
 
 /// The thumbnail to show for a message sender: the stored one (your own account photo, or an
@@ -201,6 +208,10 @@ pub async fn sender_thumbnail(email: &str) -> Option<Vec<u8>> {
     }
     let Some(bytes) = fetch_gravatar(&key).await else {
         if let Ok(mut set) = missing.lock() {
+            // Bounded: forgetting only means an address may be looked up again.
+            if set.len() >= MAX_NO_PHOTO {
+                set.clear();
+            }
             set.insert(key);
         }
         return stored.map(|s| s.png);

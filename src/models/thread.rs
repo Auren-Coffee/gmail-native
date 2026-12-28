@@ -139,6 +139,7 @@ pub fn same_row(a: &ThreadSummary, b: &ThreadSummary) -> bool {
         && a.subject == b.subject
         && a.snippet == b.snippet
         && a.participants == b.participants
+        && a.sender_emails == b.sender_emails
         && a.label_ids == b.label_ids
 }
 

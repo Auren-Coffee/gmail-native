@@ -122,7 +122,11 @@ impl Budget {
         }
         self.last_used = Some(used);
         let elapsed = now - self.window_start;
-        if elapsed >= WINDOW_SECS {
+        if elapsed < 0.0 {
+            // The wall clock was set back: start a new window rather than wait for it.
+            self.window_start = now;
+            self.window_growth = 0;
+        } else if elapsed >= WINDOW_SECS {
             self.push_sample(self.window_growth as f64 / elapsed);
             self.window_start = now;
             self.window_growth = 0;

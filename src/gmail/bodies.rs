@@ -323,7 +323,12 @@ fn extract_inline_images(message: &Message<'_>, references: &HashSet<String>) ->
             continue;
         }
         let data = part.decoded().into_owned();
-        if data.len() != size || data.is_empty() {
+        // `size` is measured without decoding and can differ for sloppy encodings, so the
+        // limits are checked again against what was really decoded.
+        if data.is_empty()
+            || data.len() > MAX_INLINE_IMAGE_BYTES
+            || total_bytes.saturating_add(data.len()) > MAX_INLINE_TOTAL_BYTES
+        {
             continue;
         }
         total_bytes += data.len();
@@ -395,6 +400,15 @@ pub fn parse_draft(raw: &[u8], thread_id: Option<&str>) -> Option<Draft> {
     };
     let lossy_html =
         !markdown && html.is_none() && (saw_html || (has_html_part(&message) && body.is_empty()));
+
+    // Refuse to open an oversized draft rather than load it, or silently drop files that the
+    // next save would then delete from the server copy.
+    let attachment_bytes = message
+        .attachments()
+        .fold(0usize, |sum, part| sum.saturating_add(part.decoded_len()));
+    if attachment_bytes > super::attachments::MAX_DOWNLOAD_BYTES {
+        return None;
+    }
 
     let attachments: Vec<Attachment> = message
         .attachments()

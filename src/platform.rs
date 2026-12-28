@@ -17,23 +17,66 @@ const APP_DIR: &str = "gmail-native";
 /// `~/Library/Application Support/gmail-native` (macOS).
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(fallback_base)
         .join(APP_DIR)
 }
 
 /// `~/.local/share/gmail-native` (Linux), `%APPDATA%\gmail-native` (Windows), ...
 pub fn data_dir() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join(APP_DIR)
+    dirs::data_dir().unwrap_or_else(fallback_base).join(APP_DIR)
 }
 
 /// A private, ephemeral directory for the small hand-off files in `ipc`.
 pub fn runtime_dir() -> PathBuf {
     let base = dirs::runtime_dir()
         .or_else(dirs::cache_dir)
-        .unwrap_or_else(std::env::temp_dir);
+        .unwrap_or_else(fallback_base);
     base.join(APP_DIR)
+}
+
+/// Used only when the system reports no home or XDG directory. The shared temp directory is
+/// never used directly: this is a per-user sub-directory that we can make owner-only, or a
+/// per-process one if somebody else already owns that name.
+fn fallback_base() -> PathBuf {
+    static BASE: OnceLock<PathBuf> = OnceLock::new();
+    BASE.get_or_init(|| {
+        let user: String = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_default()
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(32)
+            .collect();
+        let preferred = std::env::temp_dir().join(format!("gmail-native-user-{user}"));
+        if make_private(&preferred).is_ok() {
+            return preferred;
+        }
+        let own = std::env::temp_dir().join(format!(
+            "gmail-native-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        if let Err(error) = make_private(&own) {
+            tracing::warn!(%error, "could not create a private temporary directory");
+        }
+        own
+    })
+    .clone()
+}
+
+/// Creates `dir` if needed and makes it owner-only. Fails if it is a symlink or (on Unix)
+/// belongs to another user, since only the owner may change its mode.
+pub fn make_private(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::Error::other("not a real directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Opens `uri` in the user's default browser / mail client. Only `http`, `https` and

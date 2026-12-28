@@ -103,10 +103,7 @@ impl CacheDb {
             // Encrypted, but there is no reason for other users to even see the files. Done
             // now because SQLite only creates them on first write.
             for suffix in ["", "-wal", "-shm"] {
-                crate::store::restrict_file(std::path::Path::new(&format!(
-                    "{}{suffix}",
-                    path.display()
-                )));
+                crate::store::restrict_file(&sibling(&path, suffix));
             }
             Ok(Self {
                 inner: Arc::new(Mutex::new(conn)),
@@ -156,6 +153,20 @@ impl CacheDb {
         .map_err(|error| AppError::Db(error.to_string()))?
     }
 
+    /// Closes the connection for every clone of this handle (they get an empty in-memory
+    /// database instead), so nothing keeps the files open while they are deleted.
+    pub async fn close(&self) {
+        self.limit_bytes.store(0, Ordering::Relaxed);
+        let inner = self.inner.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut conn = inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(empty) = Connection::open_in_memory() {
+                *conn = empty;
+            }
+        })
+        .await;
+    }
+
     /// Sets the size cap in megabytes (`0` = unlimited) and enforces it right away. A non-zero
     /// cap below [`budget::MIN_LIMIT_MB`] is raised to it: a smaller one cannot be met by an
     /// encrypted database that already needs a few hundred kilobytes for its schema.
@@ -172,12 +183,19 @@ impl CacheDb {
     }
 }
 
+/// `path` with `suffix` appended to its file name, without a lossy text round trip.
+pub(crate) fn sibling(path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
 /// Deletes the cache database file (and its WAL/SHM siblings) for `account_email`.
 /// Called at sign-out, after [`key::delete`] so even a failure to delete the file here
 /// leaves only unreadable ciphertext behind (see `db::key::delete`'s doc comment).
 pub fn delete_for_account(path: impl AsRef<Path>) {
     let path = path.as_ref();
     for suffix in ["", "-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        let _ = std::fs::remove_file(sibling(path, suffix));
     }
 }

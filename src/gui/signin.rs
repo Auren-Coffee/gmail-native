@@ -8,6 +8,16 @@ use crate::gmail::credential_store;
 use super::app::WindowInput;
 use super::msg::Tx;
 use super::theme;
+use super::widgets;
+
+/// Reads the system clipboard directly, bypassing egui's own `Ctrl+V` handling. On some
+/// Wayland compositors (Hyprland has been reported) that built-in path can silently act
+/// on an empty clipboard even though the same text pastes fine elsewhere (e.g. with
+/// `wl-paste`), so the client ID and secret fields offer this as an explicit fallback.
+fn paste_from_clipboard() -> Option<String> {
+    let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
+    (!text.is_empty()).then_some(text)
+}
 
 #[derive(Debug, Clone)]
 pub enum SignInState {
@@ -104,17 +114,48 @@ impl SignIn {
                     if let Some(message) = error.as_ref().or(self.form_error.as_ref()) {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.client_id)
-                            .hint_text("Client ID")
-                            .desired_width(f32::INFINITY),
-                    );
-                    let secret = ui.add(
-                        egui::TextEdit::singleline(&mut self.client_secret)
-                            .hint_text("Client secret")
-                            .password(true)
-                            .desired_width(f32::INFINITY),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.client_id)
+                                .hint_text("Client ID")
+                                .desired_width(ui.available_width() - 32.0),
+                        );
+                        if widgets::icon_button(
+                            ui,
+                            super::icons::CLIPBOARD_TEXT,
+                            "Paste (use this if Ctrl+V doesn't paste here)",
+                        )
+                        .clicked()
+                        {
+                            if let Some(text) = paste_from_clipboard() {
+                                self.client_id = text.trim().to_owned();
+                                self.form_error = None;
+                            }
+                        }
+                    });
+                    let secret = ui
+                        .horizontal(|ui| {
+                            let secret = ui.add(
+                                egui::TextEdit::singleline(&mut self.client_secret)
+                                    .hint_text("Client secret")
+                                    .password(true)
+                                    .desired_width(ui.available_width() - 32.0),
+                            );
+                            if widgets::icon_button(
+                                ui,
+                                super::icons::CLIPBOARD_TEXT,
+                                "Paste (use this if Ctrl+V doesn't paste here)",
+                            )
+                            .clicked()
+                            {
+                                if let Some(text) = paste_from_clipboard() {
+                                    self.client_secret = text.trim().to_owned();
+                                    self.form_error = None;
+                                }
+                            }
+                            secret
+                        })
+                        .inner;
                     let submit =
                         secret.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui.button("Open Google Cloud Console").clicked() {

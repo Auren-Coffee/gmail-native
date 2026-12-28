@@ -14,7 +14,7 @@
 //! Everything here is best effort: a failure only means a notification click does not raise
 //! the window, never a crash.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -31,7 +31,7 @@ fn runtime_dir() -> PathBuf {
 
 fn ensure_runtime_dir() -> std::io::Result<PathBuf> {
     let dir = runtime_dir();
-    fs::create_dir_all(&dir)?;
+    crate::platform::make_private(&dir)?;
     Ok(dir)
 }
 
@@ -67,7 +67,11 @@ fn is_held(name: &str) -> bool {
             let _ = file.unlock();
             false
         }
-        Err(_) => true,
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(error)) => {
+            tracing::warn!(%error, "could not test a lock file");
+            false
+        }
     }
 }
 
@@ -101,9 +105,13 @@ pub fn write_pending_open(thread_id: &str) {
 
 /// Reads and removes the pending conversation id, if any.
 pub fn take_pending_open() -> Option<String> {
-    let path = runtime_dir().join(PENDING_OPEN_FILE);
-    let text = fs::read_to_string(&path).ok()?;
-    let _ = fs::remove_file(&path);
+    let dir = runtime_dir();
+    // Claim the file with an atomic rename first, so only one process can consume it.
+    let claimed = dir.join(format!("{PENDING_OPEN_FILE}.{}", std::process::id()));
+    fs::rename(dir.join(PENDING_OPEN_FILE), &claimed).ok()?;
+    let text = fs::read_to_string(&claimed);
+    let _ = fs::remove_file(&claimed);
+    let text = text.ok()?;
     Some(text.trim().to_owned())
 }
 

@@ -24,6 +24,18 @@ fn replace_id(key: &str) -> u32 {
     hash.max(1)
 }
 
+/// Freedesktop notification bodies may be read as markup, so mail text is escaped there.
+/// Windows and macOS show the text as it is.
+fn body_text(body: &str) -> String {
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        body.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    } else {
+        body.to_owned()
+    }
+}
+
 /// Shows `notice` and blocks until it is dismissed, clicked or expires. Call from a thread
 /// that may block (a plain `std::thread` or `spawn_blocking`).
 pub fn show_blocking(notice: &Notice, on_click: impl FnOnce(String)) {
@@ -32,7 +44,7 @@ pub fn show_blocking(notice: &Notice, on_click: impl FnOnce(String)) {
         .summary(&notice.title)
         .timeout(notify_rust::Timeout::Milliseconds(EXPIRE_MS));
     if !notice.body.is_empty() {
-        note.body(&notice.body);
+        note.body(&body_text(&notice.body));
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {

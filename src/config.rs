@@ -4,8 +4,10 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::errors::Result;
 use crate::gmail::auth::OAuthClient;
@@ -317,12 +319,15 @@ impl Default for Config {
     }
 }
 
+/// Set when the config file on disk could not be read and could not be backed up either.
+static SAVE_BLOCKED: AtomicBool = AtomicBool::new(false);
+
 fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
 impl Config {
-    /// Client from `GMAIL_NATIVE_CLIENT_ID` / `GMAIL_NATIVE_CLIENT_SECRET`, if both are set.
+    /// Client from `GMAIL_NATIVE_CLIENT_ID`, with `GMAIL_NATIVE_CLIENT_SECRET` if that is set.
     pub fn env_oauth_client() -> Option<OAuthClient> {
         let client_id = non_empty_env("GMAIL_NATIVE_CLIENT_ID")?;
         Some(OAuthClient {
@@ -383,7 +388,25 @@ impl Config {
 
     /// An e-mail address made safe to use inside a file name. `@` cannot appear in a
     /// filename, so an address is only ever used after this escaping.
+    ///
+    /// Ordinary addresses (letters, digits, `.`, `-` and one `@`) keep the readable escaped
+    /// form. Any other character would be folded into `_` and could make two accounts share
+    /// files (`a_b@x.com`, `a+b@x.com`), so those get a short hash of the address appended.
     fn safe_file_stem(account_email: &str) -> String {
+        let stem = Self::escaped_stem(account_email);
+        let plain = account_email
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '@'))
+            && account_email.matches('@').count() <= 1;
+        if plain {
+            return stem;
+        }
+        let digest = Sha256::digest(account_email.to_ascii_lowercase().as_bytes());
+        let hash: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        format!("{stem}-{hash}")
+    }
+
+    fn escaped_stem(account_email: &str) -> String {
         account_email
             .chars()
             .map(|c| {
@@ -422,6 +445,30 @@ impl Config {
         ))
     }
 
+    /// Where versions before the hashed stem kept this account's contacts and snoozes. Only
+    /// read as a fallback; the loaders reject a file that belongs to another account.
+    pub fn old_contacts_path_for(account_email: &str) -> PathBuf {
+        crate::platform::data_dir().join("accounts").join(format!(
+            "{}.contacts.json",
+            Self::escaped_stem(account_email)
+        ))
+    }
+
+    /// See [`Self::old_contacts_path_for`].
+    pub fn old_snooze_path_for(account_email: &str) -> PathBuf {
+        crate::platform::data_dir().join("accounts").join(format!(
+            "{}.snoozed.json",
+            Self::escaped_stem(account_email)
+        ))
+    }
+
+    /// The cache file name used before the hashed stem, so it can be cleaned up.
+    pub fn old_cache_db_path(account_email: &str) -> PathBuf {
+        crate::platform::data_dir()
+            .join("cache")
+            .join(format!("{}.sqlite3", Self::escaped_stem(account_email)))
+    }
+
     /// The small shared database of profile-photo thumbnails (see `db::profiles`).
     pub fn profiles_db_path() -> PathBuf {
         crate::platform::data_dir().join("profiles.sqlite3")
@@ -433,8 +480,24 @@ impl Config {
             Ok(config) => config,
             Err(error) => {
                 tracing::warn!(%error, "falling back to default configuration");
+                Self::keep_unreadable_file();
                 Self::default()
             }
+        }
+    }
+
+    /// Keeps a copy of a config file that failed to load (`config.toml.invalid`), because
+    /// the next [`Self::save`] would replace it with defaults. If no copy can be made,
+    /// saving is disabled for this run instead.
+    fn keep_unreadable_file() {
+        let path = Self::path();
+        let backed_up = fs::read_to_string(&path).is_ok_and(|text| {
+            crate::store::write_private(&path.with_extension("toml.invalid"), &text).is_ok()
+        });
+        if backed_up {
+            tracing::warn!("the unreadable config was kept as config.toml.invalid");
+        } else {
+            SAVE_BLOCKED.store(true, Ordering::Relaxed);
         }
     }
 
@@ -448,6 +511,12 @@ impl Config {
 
     /// Writes atomically (temp file + rename) so a crash cannot truncate the file.
     pub fn save(&self) -> Result<()> {
+        if SAVE_BLOCKED.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other(
+                "not saving: the existing config file could not be read or backed up",
+            )
+            .into());
+        }
         // The file lists every signed-in address, so it is owner-only like every other
         // private file here (the default umask would make it world-readable).
         crate::store::write_private(&Self::path(), &toml::to_string_pretty(self)?)?;

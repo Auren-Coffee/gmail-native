@@ -28,6 +28,12 @@ path = "src/main.rs"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 egui = { version = "0.38", default-features = false }
 egui-phosphor = { version = "0.15", default-features = false, features = ["subset"] }
+# Already pulled in transitively by eframe/egui-winit for Ctrl+V handling. Declared
+# directly too so the one-time OAuth client setup form (`gui::signin`) can offer an
+# explicit "Paste" button: a fallback for Wayland compositors (reported on Hyprland)
+# where egui's own built-in paste can silently see an empty clipboard. "wayland-data-control"
+# is the same protocol `wl-copy`/`wl-paste` use.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 # Async + HTTP (Gmail REST API only, TLS via rustls, HTTPS enforced in code). The runtime is a
 # single background thread (`platform::runtime`), so no multi-thread scheduler is linked in.

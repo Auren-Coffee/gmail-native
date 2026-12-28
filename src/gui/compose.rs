@@ -47,8 +47,13 @@ pub struct SendJob {
 #[derive(Debug)]
 pub enum ComposeOutput {
     ReadyToSend(Box<SendJob>),
-    DraftCreated { compose_id: u64, draft_id: String },
+    DraftCreated {
+        compose_id: u64,
+        draft_id: String,
+    },
     Closed(u64),
+    /// Discarding could not delete the server copy; it is still in Drafts.
+    DiscardFailed,
 }
 
 #[derive(Debug, Clone)]
@@ -339,6 +344,7 @@ impl Composer {
                         thread_id: None,
                     });
                     if self.phase == Phase::Finalizing(Purpose::Discard) {
+                        self.out(ComposeOutput::DiscardFailed);
                         self.finish(None);
                         return;
                     }
@@ -965,10 +971,21 @@ fn load_file(path: &std::path::Path) -> Result<Attachment, String> {
     if !metadata.is_file() {
         return Err("Only files can be attached, not folders.".to_owned());
     }
-    if metadata.len() as usize > MAX_ATTACHMENT_BYTES {
-        return Err("That file is larger than the 25 MB attachment limit.".to_owned());
+    let too_large = || "That file is larger than the 25 MB attachment limit.".to_owned();
+    if metadata.len() > MAX_ATTACHMENT_BYTES as u64 {
+        return Err(too_large());
     }
-    let data = std::fs::read(path).map_err(|_| "Could not read that file.".to_owned())?;
+    // Bounded read: the file may have grown since it was measured.
+    use std::io::Read as _;
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            std::io::Read::take(file, MAX_ATTACHMENT_BYTES as u64 + 1).read_to_end(&mut data)
+        })
+        .map_err(|_| "Could not read that file.".to_owned())?;
+    if data.len() > MAX_ATTACHMENT_BYTES {
+        return Err(too_large());
+    }
     let filename = sanitize_filename(
         &path
             .file_name()

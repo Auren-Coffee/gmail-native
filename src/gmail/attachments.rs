@@ -24,10 +24,21 @@ pub struct DownloadedAttachment {
 pub fn extract_attachment(raw: &[u8], index: usize) -> Option<DownloadedAttachment> {
     let message = MessageParser::new().parse(raw)?;
     let part = message.attachments().nth(index)?;
+    // Measured before decoding, so an oversized part is not expanded just to be rejected.
+    if part.decoded_len() > MAX_DOWNLOAD_BYTES {
+        return None;
+    }
     Some(DownloadedAttachment {
         filename: attachment_name(&part),
         data: part.decoded().into_owned(),
     })
+}
+
+/// Decoded size of attachment `index`, without decoding it.
+fn attachment_len(raw: &[u8], index: usize) -> Option<usize> {
+    let message = MessageParser::new().parse(raw)?;
+    let part = message.attachments().nth(index)?;
+    Some(part.decoded_len())
 }
 
 impl GmailClient {
@@ -38,13 +49,16 @@ impl GmailClient {
         index: usize,
     ) -> Result<DownloadedAttachment> {
         let raw = self.get_message_raw(message_id).await?;
+        let too_large = || AppError::Api {
+            status: 413,
+            message: "this attachment is too large to save from here; open it in Gmail".to_owned(),
+        };
+        if attachment_len(&raw, index).is_some_and(|len| len > MAX_DOWNLOAD_BYTES) {
+            return Err(too_large());
+        }
         let attachment = extract_attachment(&raw, index).ok_or(AppError::Decode)?;
         if attachment.data.len() > MAX_DOWNLOAD_BYTES {
-            return Err(AppError::Api {
-                status: 413,
-                message: "this attachment is too large to save from here; open it in Gmail"
-                    .to_owned(),
-            });
+            return Err(too_large());
         }
         Ok(attachment)
     }

@@ -47,7 +47,6 @@ pub struct SettingsWindow {
     tab: Tab,
     labels: Vec<Label>,
     blacklist: String,
-    blacklist_loaded: bool,
     db_limit: u32,
     new_label: String,
     label_error: Option<&'static str>,
@@ -124,7 +123,6 @@ impl SettingsWindow {
             tab: Tab::General,
             labels: Vec::new(),
             blacklist: config.notifications.blacklist.join(", "),
-            blacklist_loaded: true,
             db_limit: config.sync.clamped_max_db_mb(),
             new_label: String::new(),
             label_error: None,
@@ -424,7 +422,6 @@ impl SettingsWindow {
         ) {
             self.out(SettingsOutput::Background(on));
         }
-        let _ = self.blacklist_loaded;
     }
 
     fn labels_tab(&mut self, ui: &mut Ui) {

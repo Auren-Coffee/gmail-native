@@ -19,7 +19,7 @@ use super::icons;
 use super::images::{Avatars, ImageCache};
 use super::msg::Tx;
 use super::theme;
-use super::widgets::{avatar, icon_button};
+use super::widgets::{avatar, icon_button, loading, placeholder};
 
 enum State {
     Empty,
@@ -79,6 +79,11 @@ impl ConversationView {
         &self.thread_labels
     }
 
+    /// Sign-out or account switch: the photos have to be asked for again.
+    pub fn forget_photo_requests(&mut self) {
+        self.photos_requested.clear();
+    }
+
     pub fn emit(&mut self, input: ConversationInput) {
         match input {
             ConversationInput::SetLoading => self.state = State::Loading,
@@ -126,21 +131,23 @@ impl ConversationView {
         }
         match &self.state {
             State::Empty => {
-                ui.centered_and_justified(|ui| {
-                    ui.weak("Select a conversation to read it");
-                });
+                placeholder(
+                    ui,
+                    icons::ENVELOPE_SIMPLE_OPEN,
+                    "Select a conversation to read it",
+                    "",
+                    |_| {},
+                );
             }
-            State::Loading => {
-                ui.centered_and_justified(|ui| {
-                    ui.spinner();
-                });
-            }
+            State::Loading => loading(ui, "Opening conversation…"),
             State::Error(message) => {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
-                    ui.label(RichText::new("Couldn't open this conversation").strong());
-                    ui.label(message);
-                });
+                placeholder(
+                    ui,
+                    icons::WARNING_OCTAGON,
+                    "Couldn't open this conversation",
+                    message,
+                    |_| {},
+                );
             }
             State::Ready { .. } => self.messages(ui, avatars, images),
         }
@@ -312,24 +319,23 @@ impl ConversationView {
     fn body(&mut self, ui: &mut Ui, message: &MessageMeta, images: &mut ImageCache) {
         if let Some(body) = &message.body {
             for attachment in &body.attachments {
-                ui.horizontal(|ui| {
-                    ui.label(icons::PAPERCLIP);
-                    ui.add(
-                        egui::Label::new(format!(
-                            "{} ({})",
-                            attachment.filename,
-                            human_size(attachment.size)
-                        ))
-                        .truncate(),
-                    );
-                    if icon_button(ui, icons::DOWNLOAD_SIMPLE, "Save attachment…").clicked() {
-                        self.tx.emit(WindowInput::DownloadAttachment {
-                            message_id: message.id.clone(),
-                            index: attachment.index,
-                            filename: attachment.filename.clone(),
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(icons::PAPERCLIP);
+                            ui.add(egui::Label::new(&attachment.filename).truncate());
+                            ui.label(RichText::new(human_size(attachment.size)).small().weak());
+                            if icon_button(ui, icons::DOWNLOAD_SIMPLE, "Save attachment…").clicked()
+                            {
+                                self.tx.emit(WindowInput::DownloadAttachment {
+                                    message_id: message.id.clone(),
+                                    index: attachment.index,
+                                    filename: attachment.filename.clone(),
+                                });
+                            }
                         });
-                    }
-                });
+                    });
             }
         }
 

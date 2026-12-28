@@ -86,6 +86,9 @@ pub async fn sign_in(oauth: OAuthClient, open_url: impl FnOnce(&str) + Send) -> 
     let signed_in_with = oauth.clone();
     let client = GmailClient::new(http, oauth, refresh_token.clone(), Some(tokens));
     let profile = client.get_profile().await?;
+    // Now that the address is known, a refresh token Google rotates later in this
+    // session can be written back to the keyring (see `GmailClient::set_account_email`).
+    client.set_account_email(&profile.email_address).await;
     token_store::save(&profile.email_address, &refresh_token).await?;
     // The refresh token only works with the client that issued it, so bind that client to
     // this account: other accounts may use other clients (e.g. a personal project).
@@ -119,7 +122,13 @@ pub async fn restore(oauth: OAuthClient, email: &str) -> Result<Session> {
         Ok(Some(own)) => own,
         _ => oauth,
     };
-    let client = GmailClient::new(build_http_client()?, oauth, refresh_token, None);
+    let client = GmailClient::new_for_account(
+        build_http_client()?,
+        oauth,
+        refresh_token,
+        None,
+        Some(email.to_owned()),
+    );
 
     match client.get_profile().await {
         Ok(profile) => {
@@ -155,13 +164,15 @@ async fn wipe_cache_for_account(email: &str) {
         tracing::warn!(%error, "could not delete the stored cache key");
     }
     db::delete_for_account(Config::cache_db_path(email));
+    // A cache left under the older file name (see `Config::old_cache_db_path`).
+    db::delete_for_account(Config::old_cache_db_path(email));
 }
 
-/// Deletes this account's local cache. Drop this session's connection before removing the
-/// files; another in-flight Session clone may still hold the same connection open.
+/// Deletes this account's local cache. The connection is closed first, for this and every
+/// other clone of the session.
 pub async fn wipe_cache(session: Session) {
     let email = session.account.email_address.clone();
-    drop(session.db);
+    session.db.close().await;
     wipe_cache_for_account(&email).await;
 }
 

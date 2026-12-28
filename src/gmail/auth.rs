@@ -16,6 +16,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use url::Url;
 
 use crate::errors::{AppError, Result};
@@ -205,7 +206,8 @@ async fn request_tokens(http: &reqwest::Client, form: &[(&str, &str)]) -> Result
         let body: TokenResponse = response.json().await?;
         return Ok(TokenSet {
             access_token: body.access_token,
-            expires_at: Instant::now() + Duration::from_secs(body.expires_in),
+            // Capped so an absurd server value cannot overflow `Instant`.
+            expires_at: Instant::now() + Duration::from_secs(body.expires_in.min(86_400)),
             refresh_token: body.refresh_token,
             scope: body.scope,
         });
@@ -236,17 +238,34 @@ fn random_urlsafe(byte_len: usize) -> String {
 
 // ---- loopback callback ---------------------------------------------------------------
 
-async fn wait_for_callback(listener: &TcpListener, expected_state: &str) -> Result<String> {
-    loop {
-        let (mut stream, _) = listener.accept().await?;
+/// Loopback connections being read at the same time.
+const MAX_PENDING_CALLBACKS: usize = 64;
 
-        let head =
-            match tokio::time::timeout(Duration::from_secs(10), read_request_head(&mut stream))
-                .await
-            {
-                Ok(Ok(head)) => head,
+async fn wait_for_callback(listener: &TcpListener, expected_state: &str) -> Result<String> {
+    // Connections are read side by side, so one that stays silent cannot hold up the
+    // browser's real redirect.
+    let mut pending = JoinSet::new();
+    loop {
+        let (mut stream, head) = tokio::select! {
+            accepted = listener.accept() => {
+                let (mut stream, _) = accepted?;
+                if pending.len() < MAX_PENDING_CALLBACKS {
+                    pending.spawn(async move {
+                        let read = read_request_head(&mut stream);
+                        let outcome = tokio::time::timeout(Duration::from_secs(10), read).await;
+                        match outcome {
+                            Ok(Ok(head)) => Some((stream, head)),
+                            _ => None,
+                        }
+                    });
+                }
+                continue;
+            }
+            Some(done) = pending.join_next(), if !pending.is_empty() => match done {
+                Ok(Some(ready)) => ready,
                 _ => continue,
-            };
+            },
+        };
         let Some(target) = request_target(&head) else {
             respond(&mut stream, 400, "Bad request").await;
             continue;

@@ -50,11 +50,13 @@ pub fn run() {
     let Some(_notifier_slot) = ipc::hold_notifier_lock() else {
         return; // one is already running
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("could not start the async runtime");
-    runtime.block_on(run_loop());
+    {
+        Ok(runtime) => runtime.block_on(run_loop()),
+        Err(error) => tracing::error!(%error, "could not start the async runtime"),
+    }
 }
 
 async fn run_loop() {
@@ -137,9 +139,7 @@ async fn run_loop() {
             known = None;
             versions.clear();
         }
-        // No self-check for a GUI that came back: `ipc::stop_daemon_if_running` (the
-        // GUI calls it once at start-up, before doing anything else) kills this
-        // process outright by pid.
+        // A window that came back is noticed through its lock (`ipc::gui_is_running`).
         tokio::time::sleep(config.sync.background_poll_interval()).await;
     }
 }
@@ -212,7 +212,7 @@ async fn build_client(config: &Config, email: &str) -> Startup {
     let refresh_token = match token_store::load(email).await {
         Ok(Some(token)) => token,
         Ok(None) => {
-            tracing::info!("no stored credential for {email}; nothing to do");
+            tracing::info!("no stored credential for the account; nothing to do");
             return Startup::Nothing;
         }
         Err(error) => {
@@ -227,7 +227,13 @@ async fn build_client(config: &Config, email: &str) -> Startup {
             return Startup::Nothing;
         }
     };
-    Startup::Ready(GmailClient::new(http, oauth, refresh_token, None))
+    Startup::Ready(GmailClient::new_for_account(
+        http,
+        oauth,
+        refresh_token,
+        None,
+        Some(email.to_owned()),
+    ))
 }
 
 async fn handle_page(
@@ -271,10 +277,13 @@ async fn handle_page(
             // Merge rather than replace: the page only holds the newest few unread
             // conversations, and an older one sliding into view must not look "new".
             // Entries only ever move forward, so a later message still compares as newer.
-            if previous.len() > 2000 {
-                *previous = current;
-            } else {
-                previous.extend(current);
+            previous.extend(current);
+            if previous.len() > 4000 {
+                // Drop the oldest half, not everything outside the current page.
+                let mut times: Vec<Timestamp> = previous.values().map(|seen| seen.1).collect();
+                times.sort_unstable();
+                let cutoff = times[times.len() - 2000];
+                previous.retain(|_, seen| seen.1 >= cutoff);
             }
 
             for notice in notices {

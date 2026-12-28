@@ -51,7 +51,7 @@ fn open_at(path: &Path) -> Result<Connection> {
     )?;
     // SQLite creates the file on first write, so tighten it afterwards.
     for suffix in ["", "-wal", "-shm", "-journal"] {
-        crate::store::restrict_file(Path::new(&format!("{}{suffix}", path.display())));
+        crate::store::restrict_file(&super::sibling(path, suffix));
     }
     Ok(conn)
 }

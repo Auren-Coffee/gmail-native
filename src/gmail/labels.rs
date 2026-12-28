@@ -127,6 +127,7 @@ pub async fn load_snapshot(client: &GmailClient) -> Result<LabelsSnapshot> {
         })
         .collect();
 
+    let requested = tasks.len();
     let details: HashMap<String, LabelResource> = gather_bounded(COUNT_CONCURRENCY, tasks)
         .await
         .into_iter()
@@ -134,6 +135,13 @@ pub async fn load_snapshot(client: &GmailClient) -> Result<LabelsSnapshot> {
         .filter_map(Result::ok)
         .map(|label| (label.id.clone(), label))
         .collect();
+
+    if details.len() < requested {
+        tracing::warn!(
+            missing = requested - details.len(),
+            "some label counts could not be loaded"
+        );
+    }
 
     let mut counts = Vec::new();
     if let Some(inbox) = details.get("INBOX") {

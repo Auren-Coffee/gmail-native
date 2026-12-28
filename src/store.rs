@@ -8,7 +8,8 @@ use std::fs;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::models::contacts::Contacts;
 use crate::models::snooze::SnoozeStore;
@@ -83,13 +84,25 @@ pub fn write_private(path: &Path, json: &str) -> std::io::Result<()> {
         fs::create_dir_all(dir)?;
         set_mode(dir, 0o700);
     }
-    let tmp = path.with_extension("json.tmp");
-    {
-        let mut file = open_private(&tmp)?;
-        file.write_all(json.as_bytes())?;
-        file.sync_all()?;
+    // A name of its own for every write, so concurrent saves never share a temp file.
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp = PathBuf::from(name);
+    let written = open_private(&tmp)
+        .and_then(|mut file| {
+            file.write_all(json.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    fs::rename(&tmp, path)
+    written
 }
 
 /// Writes a downloaded attachment where the user chose (owner-only, like every file here).

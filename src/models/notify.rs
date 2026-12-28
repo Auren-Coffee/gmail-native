@@ -152,7 +152,12 @@ pub fn new_arrivals<'a>(
 /// Remembers conversations so they are announced once. Bounded, so a long session cannot grow it.
 pub fn remember(known: &mut HashSet<String>, threads: &[ThreadSummary]) {
     if known.len() > 2000 {
-        known.clear();
+        // Gmail ids grow over time: forget the older half, not everything.
+        let mut ids: Vec<String> = known.iter().cloned().collect();
+        ids.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        for id in ids.iter().take(ids.len() / 2) {
+            known.remove(id);
+        }
     }
     known.extend(threads.iter().map(|t| t.id.as_str().to_owned()));
 }

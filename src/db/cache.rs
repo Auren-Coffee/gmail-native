@@ -657,23 +657,16 @@ pub fn cached_conversation(
     conn: &Connection,
     thread_id: &ThreadId,
 ) -> Result<Option<Conversation>> {
-    let subject: Option<String> = conn
+    let thread: Option<(String, String)> = conn
         .query_row(
-            "SELECT subject FROM threads WHERE id = ?1",
+            "SELECT subject, label_ids FROM threads WHERE id = ?1",
             params![thread_id.as_str()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let Some(subject) = subject else {
+    let Some((subject, label_ids)) = thread else {
         return Ok(None);
     };
-    let label_ids: String = conn
-        .query_row(
-            "SELECT label_ids FROM threads WHERE id = ?1",
-            params![thread_id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap_or_else(|_| "[]".to_owned());
     let label_ids = serde_json::from_str::<Vec<String>>(&label_ids)
         .unwrap_or_default()
         .into_iter()
@@ -847,7 +840,15 @@ pub fn search_cached(conn: &Connection, query: &str, limit: u32) -> Result<Vec<T
 /// quote); treat it as "no local matches" rather than surfacing a syntax error, since
 /// Gmail's own search is always the fallback.
 pub fn safe_search_cached(conn: &Connection, raw_query: &str, limit: u32) -> Vec<ThreadId> {
-    let escaped = format!("\"{}\"", raw_query.replace('"', "\"\""));
+    // Every word is quoted on its own: all must match, in any order.
+    let escaped = raw_query
+        .split_whitespace()
+        .map(|word| format!("\"{}\"", word.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if escaped.is_empty() {
+        return Vec::new();
+    }
     search_cached(conn, &escaped, limit).unwrap_or_else(|error| {
         tracing::debug!(%error, "local search query was not usable");
         Vec::new()

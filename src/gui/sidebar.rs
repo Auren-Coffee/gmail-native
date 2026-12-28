@@ -134,7 +134,14 @@ impl Sidebar {
         child.add(egui::Label::new(if active { text.strong() } else { text }).truncate());
         if let Some(count) = count.filter(|n| *n > 0) {
             child.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(count.to_string()).small().weak());
+                let text = RichText::new(count.to_string()).small();
+                // Unread inbox mail is what needs attention; other counts stay quiet.
+                let inbox = *mailbox == Mailbox::System(SystemLabel::Inbox);
+                ui.label(if inbox {
+                    text.family(theme::bold_family()).strong()
+                } else {
+                    text.weak()
+                });
             });
         }
         response.clicked()

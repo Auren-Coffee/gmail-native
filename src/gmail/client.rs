@@ -28,10 +28,12 @@ use tokio::task::JoinSet;
 
 use super::auth::{self, OAuthClient, TokenSet};
 use super::quota::{quota_cost, QuotaLimiter};
+use super::token_store;
 use super::API_BASE;
 use crate::errors::{AppError, Result};
 
 const MAX_ATTEMPTS: u32 = 4;
+const MAX_RETRY_AFTER_SECS: u64 = 120;
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -52,7 +54,16 @@ struct CachedToken {
 struct TokenManager {
     http: reqwest::Client,
     oauth: OAuthClient,
-    refresh_token: String,
+    /// The refresh token currently believed valid. Behind a lock because Google may
+    /// *rotate* it on any refresh (issue a new one and invalidate the old), so it can
+    /// change after start-up, not just be read.
+    refresh_token: Mutex<String>,
+    /// The account this token belongs to, once known, so a rotated refresh token can be
+    /// written back to the keyring. `None` only for the brief window during interactive
+    /// sign-in before the profile call reveals the e-mail address (see
+    /// [`GmailClient::set_account_email`]); no refresh happens that early, so a rotated
+    /// token is never missed in practice.
+    account_email: Mutex<Option<String>>,
     cached: Mutex<Option<CachedToken>>,
 }
 
@@ -65,12 +76,29 @@ impl TokenManager {
                 return Ok(token.value.clone());
             }
         }
-        let fresh =
-            auth::refresh_access_token(&self.http, &self.oauth, &self.refresh_token).await?;
+        let refresh_token = self.refresh_token.lock().await.clone();
+        let fresh = auth::refresh_access_token(&self.http, &self.oauth, &refresh_token).await?;
         // A token granted by an older version (read-only) must go through consent again.
         if let Some(scope) = &fresh.scope {
             if !auth::grants_required_scope(scope) {
                 return Err(AppError::InsufficientScope);
+            }
+        }
+        // Google sometimes rotates the refresh token on a refresh grant (issuing a new
+        // one and invalidating the old). Previously the new token was discarded here: it
+        // kept working for the rest of this run (the fresh access token was cached), but
+        // every subsequent run kept retrying the now-dead old refresh token from the
+        // keyring and failed with `invalid_grant`, signing the person out even though
+        // nothing about their account actually changed. Persist the replacement so sign-in
+        // keeps working across restarts.
+        if let Some(new_refresh_token) = fresh.refresh_token.clone() {
+            if new_refresh_token != refresh_token {
+                *self.refresh_token.lock().await = new_refresh_token.clone();
+                if let Some(email) = self.account_email.lock().await.clone() {
+                    if let Err(error) = token_store::save(&email, &new_refresh_token).await {
+                        tracing::warn!(%error, "could not persist the rotated refresh token");
+                    }
+                }
             }
         }
         *cached = Some(CachedToken {
@@ -129,6 +157,20 @@ impl GmailClient {
         refresh_token: String,
         initial: Option<TokenSet>,
     ) -> Self {
+        Self::new_for_account(http, oauth, refresh_token, initial, None)
+    }
+
+    /// Like [`GmailClient::new`], but already knowing the account's e-mail address (the
+    /// usual case: sign-in restore and the background notifier both know it up front). A
+    /// client built this way can immediately persist a rotated refresh token; see
+    /// [`GmailClient::set_account_email`] for the one caller that cannot.
+    pub fn new_for_account(
+        http: reqwest::Client,
+        oauth: OAuthClient,
+        refresh_token: String,
+        initial: Option<TokenSet>,
+        account_email: Option<String>,
+    ) -> Self {
         let cached = initial.map(|t| CachedToken {
             value: t.access_token,
             expires_at: t.expires_at,
@@ -140,22 +182,28 @@ impl GmailClient {
                 tokens: TokenManager {
                     http,
                     oauth,
-                    refresh_token,
+                    refresh_token: Mutex::new(refresh_token),
+                    account_email: Mutex::new(account_email),
                     cached: Mutex::new(cached),
                 },
             }),
         }
     }
 
-    /// The shared HTTPS-only client, for the few downloads that are not Gmail API calls
-    /// (profile pictures, see `gmail::profile`).
-    pub(super) fn http(&self) -> &reqwest::Client {
-        &self.inner.http
+    /// Supplies the account e-mail once it becomes known. Only needed by interactive
+    /// sign-in, where the client is built to make the profile call *before* that call
+    /// reveals the address; every other caller already knows it and passes it to
+    /// [`GmailClient::new_for_account`] directly. Until this is called, a rotated refresh
+    /// token still works for the rest of this run, it just cannot be written to the
+    /// keyring yet.
+    pub async fn set_account_email(&self, email: &str) {
+        *self.inner.tokens.account_email.lock().await = Some(email.to_owned());
     }
 
     /// Revokes the refresh token at Google (best effort).
     pub async fn revoke(&self) {
-        auth::revoke_token(&self.inner.http, &self.inner.tokens.refresh_token).await;
+        let token = self.inner.tokens.refresh_token.lock().await.clone();
+        auth::revoke_token(&self.inner.http, &token).await;
     }
 
     /// `GET {API_BASE}{path}` with query parameters (keys may repeat).
@@ -532,7 +580,8 @@ pub fn upload_timeout(bytes: usize) -> Duration {
 /// Gmail recommends starting at one second; an explicit `Retry-After` takes precedence.
 fn backoff(attempt: u32, retry_after_secs: Option<u64>) -> Duration {
     if let Some(seconds) = retry_after_secs {
-        return Duration::from_secs(seconds);
+        // Capped, so a bad header cannot park a request for hours.
+        return Duration::from_secs(seconds.min(MAX_RETRY_AFTER_SECS));
     }
     let exponent = attempt.saturating_sub(1).min(6);
     let exponential = Duration::from_secs(1u64 << exponent);
