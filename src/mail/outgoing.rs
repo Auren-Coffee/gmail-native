@@ -16,7 +16,7 @@
 //! Privacy: the inliner is built without its `http` and `file` features (see `Cargo.toml`), so
 //! it cannot fetch a remote stylesheet or read a local one however the pasted markup asks.
 
-use css_inline::CSSInliner;
+use css_inline::CssInliner;
 
 use crate::mail::html::sanitize::sanitize_outgoing;
 use crate::models::body::MAX_HTML_BYTES;
@@ -141,7 +141,7 @@ pub fn text_to_html(text: &str) -> String {
 /// Inlines every `<style>` rule (and resolves `var()`) into `style=""` attributes. On any
 /// failure the markup is returned unchanged and the sanitizer drops the unusable `<style>`.
 fn inline_css(html: &str) -> String {
-    let inliner = CSSInliner::options()
+    let inliner = CssInliner::options()
         .inline_style_tags(true)
         .keep_style_tags(false)
         .keep_link_tags(false)
