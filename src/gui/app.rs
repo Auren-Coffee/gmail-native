@@ -3165,7 +3165,11 @@ impl Window {
         let content_frame = theme::panel_frame(
             &style,
             egui::Margin {
-                left: if sidebar_visible { 6 } else { theme::PANEL_MARGIN },
+                left: if sidebar_visible {
+                    6
+                } else {
+                    theme::PANEL_MARGIN
+                },
                 right: theme::PANEL_MARGIN,
                 top: 12,
                 bottom: 14,
@@ -3243,7 +3247,8 @@ impl Window {
                     modifiers,
                     ..
                 } => {
-                    let list_visible = self.config.reading_pane.is_split() || self.open_thread.is_none();
+                    let list_visible =
+                        self.config.reading_pane.is_split() || self.open_thread.is_none();
                     if list_visible {
                         let cmd = if modifiers.shift {
                             InboxCommand::SelectNext
@@ -3259,7 +3264,8 @@ impl Window {
                     modifiers,
                     ..
                 } => {
-                    let list_visible = self.config.reading_pane.is_split() || self.open_thread.is_none();
+                    let list_visible =
+                        self.config.reading_pane.is_split() || self.open_thread.is_none();
                     if list_visible {
                         let cmd = if modifiers.shift {
                             InboxCommand::SelectPrevious
