@@ -173,7 +173,8 @@ async fn run_loop() {
                                 .get(watcher.startup_retry_index)
                                 .copied()
                                 .unwrap_or(MISSING_CREDENTIAL_RETRY_DELAY);
-                            watcher.startup_retry_index = watcher.startup_retry_index.saturating_add(1);
+                            watcher.startup_retry_index =
+                                watcher.startup_retry_index.saturating_add(1);
                             watcher.next_retry_at = Some(now + delay);
                             tracing::info!(
                                 account = %watcher.email,
@@ -212,7 +213,8 @@ async fn run_loop() {
                             );
                             watcher.client = None;
                             watcher.reset_baseline();
-                            watcher.next_retry_at = Some(Instant::now() + MISSING_CREDENTIAL_RETRY_DELAY);
+                            watcher.next_retry_at =
+                                Some(Instant::now() + MISSING_CREDENTIAL_RETRY_DELAY);
                         }
                     }
                     Err(error) => {

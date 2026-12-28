@@ -21,11 +21,11 @@ use crate::gmail::auth::OAuthClient;
 use crate::gmail::bodies::{parse_draft, MAX_PREVIEW_BYTES};
 use crate::gmail::client::{build_http_client, GmailClient};
 use crate::gmail::credential_store;
-use crate::gmail::token_store;
 use crate::gmail::labels;
 use crate::gmail::mime::new_message_id;
 use crate::gmail::send::{Confirmation, SendResult};
 use crate::gmail::threads::ThreadQuery;
+use crate::gmail::token_store;
 use crate::models::account::{own_addresses, Account, AccountEntry, SendAs};
 use crate::models::action::ThreadAction;
 use crate::models::body::MessageBody;
@@ -1612,9 +1612,11 @@ impl Window {
             .map(|e| e.trim().to_ascii_lowercase())
             .collect();
         self.notify_known.retain(|k, _| active_keys.contains(k));
-        self.background_clients.retain(|k, _| active_keys.contains(k));
+        self.background_clients
+            .retain(|k, _| active_keys.contains(k));
         self.notify_in_flight.retain(|k| active_keys.contains(k));
-        self.background_signed_out.retain(|k, _| active_keys.contains(k));
+        self.background_signed_out
+            .retain(|k, _| active_keys.contains(k));
 
         let query = ThreadQuery::unread_inbox(self.config.notifications.scope);
         let active_session = self.session.clone();
