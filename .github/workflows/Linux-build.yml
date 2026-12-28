@@ -1,0 +1,76 @@
+name: Build Linux x86_64
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-linux-x86_64-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build-linux-x86_64:
+    name: Build (linux-x86_64)
+    # Built on Ubuntu 22.04 so the binary runs on any distribution with glibc 2.35 or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable as of 2026-11-29
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build optimized release binary
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          cargo build --release --locked 2>&1 | tee logs/build-linux-x86_64.log
+
+      - name: Assemble archive and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          NAME="gmail-native-linux-x86_64"
+          mkdir -p "dist/${NAME}"
+          test -f "target/release/gmail-native"
+          cp "target/release/gmail-native" "dist/${NAME}/"
+          cp README.md LICENSE SECURITY.md "dist/${NAME}/"
+          cp -a data "dist/${NAME}/data"
+          cp install.sh "dist/${NAME}/"
+          tar -czf "${NAME}.tar.gz" -C dist "${NAME}"
+          sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+          ls -l "${NAME}".*
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gmail-native-linux-x86_64
+          path: |
+            gmail-native-linux-x86_64.tar.gz
+            gmail-native-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: logs-build-linux-x86_64
+          path: logs/
+          if-no-files-found: ignore
+          retention-days: 14
