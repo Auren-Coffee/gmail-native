@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use egui::{Color32, Visuals};
+use egui::Color32;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -41,10 +41,6 @@ pub struct Hex(pub [u8; 4]);
 impl Hex {
     const fn rgb(value: u32) -> Self {
         Hex([(value >> 16) as u8, (value >> 8) as u8, value as u8, 0xff])
-    }
-
-    fn from_color(color: Color32) -> Self {
-        Hex([color.r(), color.g(), color.b(), color.a()])
     }
 
     pub fn color(self) -> Color32 {
@@ -139,86 +135,90 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Soft, modern warm-neutral canvas with refined dusty-rose accents and calm monochrome
+    /// chrome icons (matching a clean desktop client rather than saturated web colours).
     pub fn light() -> Self {
-        let visuals = Visuals::light();
+        let neutral = Hex::rgb(0x474142);
+        let quiet = Hex::rgb(0x5c5556);
         Palette {
-            accent: Hex::rgb(0xc5221f),
-            glow: Hex::rgb(0xd93025),
-            unread_dot: Hex::rgb(0x1a73e8),
-            star: Hex::rgb(0xf4b400),
-            link: Hex::rgb(0x1a73e8),
-            panel: Hex::from_color(visuals.panel_fill),
-            window: Hex::from_color(visuals.window_fill),
+            accent: Hex::rgb(0xb86668),
+            glow: Hex::rgb(0xd49a9c),
+            unread_dot: Hex::rgb(0xb86668),
+            star: Hex::rgb(0xd99b1e),
+            link: Hex::rgb(0x3a67b1),
+            panel: Hex::rgb(0xf6f4f4),
+            window: Hex::rgb(0xffffff),
             icons: IconColors {
-                default: Hex::from_color(visuals.widgets.inactive.fg_stroke.color),
-                inbox: Hex::rgb(0xd93025),
-                starred: Hex::rgb(0xf4b400),
-                snoozed: Hex::rgb(0xe8710a),
-                sent: Hex::rgb(0x1a73e8),
-                drafts: Hex::rgb(0x129eaf),
-                important: Hex::rgb(0xf9ab00),
-                all_mail: Hex::rgb(0x5f6368),
-                spam: Hex::rgb(0xd93025),
-                trash: Hex::rgb(0x5f6368),
-                label: Hex::rgb(0x188038),
-                primary: Hex::rgb(0xd93025),
-                promotions: Hex::rgb(0x188038),
-                social: Hex::rgb(0x1a73e8),
-                updates: Hex::rgb(0xe8710a),
-                forums: Hex::rgb(0x9334e6),
-                archive: Hex::rgb(0x188038),
-                refresh: Hex::rgb(0x1a73e8),
-                reply: Hex::rgb(0x1a73e8),
-                forward: Hex::rgb(0x1a73e8),
-                attach: Hex::rgb(0x9334e6),
-                download: Hex::rgb(0x188038),
-                settings: Hex::rgb(0x5f6368),
-                search: Hex::rgb(0x5f6368),
-                menu: Hex::rgb(0x5f6368),
-                more: Hex::rgb(0x5f6368),
-                back: Hex::rgb(0x5f6368),
+                default: quiet,
+                inbox: Hex::rgb(0x2a2526),
+                starred: neutral,
+                snoozed: neutral,
+                sent: neutral,
+                drafts: neutral,
+                important: neutral,
+                all_mail: neutral,
+                spam: neutral,
+                trash: neutral,
+                label: quiet,
+                primary: Hex::rgb(0x2a2526),
+                promotions: neutral,
+                social: neutral,
+                updates: neutral,
+                forums: neutral,
+                archive: neutral,
+                refresh: quiet,
+                reply: neutral,
+                forward: neutral,
+                attach: quiet,
+                download: neutral,
+                settings: neutral,
+                search: quiet,
+                menu: neutral,
+                more: quiet,
+                back: neutral,
             },
         }
     }
 
     pub fn dark() -> Self {
-        let visuals = Visuals::dark();
+        let neutral = Hex::rgb(0xc8c0c1);
+        let quiet = Hex::rgb(0xa39b9c);
         Palette {
-            accent: Hex::rgb(0xf28b82),
-            glow: Hex::rgb(0xf28b82),
-            unread_dot: Hex::rgb(0x8ab4f8),
-            star: Hex::rgb(0xfdd663),
-            link: Hex::rgb(0x8ab4f8),
-            panel: Hex::from_color(visuals.panel_fill),
-            window: Hex::from_color(visuals.window_fill),
+            accent: Hex::rgb(0xdea0a2),
+            glow: Hex::rgb(0xdea0a2),
+            unread_dot: Hex::rgb(0xdea0a2),
+            star: Hex::rgb(0xe8be62),
+            link: Hex::rgb(0x94b8f0),
+            panel: Hex::rgb(0x161415),
+            window: Hex::rgb(0x201d1e),
             icons: IconColors {
-                default: Hex::from_color(visuals.widgets.inactive.fg_stroke.color),
-                inbox: Hex::rgb(0xf28b82),
-                starred: Hex::rgb(0xfdd663),
-                snoozed: Hex::rgb(0xfcad70),
-                sent: Hex::rgb(0x8ab4f8),
-                drafts: Hex::rgb(0x78d9ec),
-                important: Hex::rgb(0xfdd663),
-                all_mail: Hex::rgb(0xbdc1c6),
-                spam: Hex::rgb(0xf28b82),
-                trash: Hex::rgb(0xbdc1c6),
-                label: Hex::rgb(0x81c995),
-                primary: Hex::rgb(0xf28b82),
-                promotions: Hex::rgb(0x81c995),
-                social: Hex::rgb(0x8ab4f8),
-                updates: Hex::rgb(0xfcad70),
-                forums: Hex::rgb(0xc58af9),
-                archive: Hex::rgb(0x81c995),
-                refresh: Hex::rgb(0x8ab4f8),
-                reply: Hex::rgb(0x8ab4f8),
-                forward: Hex::rgb(0x8ab4f8),
-                attach: Hex::rgb(0xc58af9),
-                download: Hex::rgb(0x81c995),
-                settings: Hex::rgb(0xbdc1c6),
-                search: Hex::rgb(0xbdc1c6),
-                menu: Hex::rgb(0xbdc1c6),
-                more: Hex::rgb(0xbdc1c6),
-                back: Hex::rgb(0xbdc1c6),
+                default: quiet,
+                inbox: Hex::rgb(0xf0eaea),
+                starred: neutral,
+                snoozed: neutral,
+                sent: neutral,
+                drafts: neutral,
+                important: neutral,
+                all_mail: neutral,
+                spam: neutral,
+                trash: neutral,
+                label: quiet,
+                primary: Hex::rgb(0xf0eaea),
+                promotions: neutral,
+                social: neutral,
+                updates: neutral,
+                forums: neutral,
+                archive: neutral,
+                refresh: quiet,
+                reply: neutral,
+                forward: neutral,
+                attach: quiet,
+                download: neutral,
+                settings: neutral,
+                search: quiet,
+                menu: neutral,
+                more: quiet,
+                back: neutral,
             },
         }
     }

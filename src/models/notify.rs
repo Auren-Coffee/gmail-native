@@ -14,11 +14,11 @@ use super::thread::{ThreadId, ThreadSummary};
 #[serde(rename_all = "kebab-case")]
 pub enum NotifyContent {
     /// Sender and subject.
-    #[default]
     Full,
     /// Sender only.
     SenderOnly,
-    /// Just "New message".
+    /// Just "New message" (privacy-safe default so screen-sharers and history logs cannot capture content).
+    #[default]
     Hidden,
 }
 
@@ -129,6 +129,10 @@ pub struct Notice {
     pub body: String,
     /// The conversation to open when the notification is clicked.
     pub thread: Option<ThreadId>,
+    /// Optional detected 4- or 6-digit verification code. NEVER formatted into `title` or
+    /// `body` so screen-sharers and notification history logs cannot capture the digits;
+    /// used strictly for an opaque "Copy code" action.
+    pub otp_code: Option<String>,
 }
 
 /// Unread inbox conversations that were not seen before and whose sender is not
@@ -188,11 +192,13 @@ pub fn notices(
                     NotifyContent::SenderOnly => (sender_of(thread), "New message".to_owned()),
                     NotifyContent::Hidden => ("New message".to_owned(), String::new()),
                 };
+                let otp_code = super::otp::extract_from_thread(&thread.subject, &thread.snippet);
                 Notice {
                     key: format!("thread-{}", thread.id),
                     title,
                     body,
                     thread: Some(thread.id.clone()),
+                    otp_code,
                 }
             })
             .collect();
@@ -217,11 +223,16 @@ pub fn notices(
             text
         }
     };
+    let latest_otp = arrivals
+        .iter()
+        .max_by_key(|t| t.last_message_at)
+        .and_then(|t| super::otp::extract_from_thread(&t.subject, &t.snippet));
     vec![Notice {
         key: "new-mail".to_owned(),
         title: format!("{} new messages", arrivals.len()),
         body,
         thread: None,
+        otp_code: latest_otp,
     }]
 }
 
@@ -236,6 +247,7 @@ pub fn wake_notice(count: usize) -> Notice {
         },
         body: String::new(),
         thread: None,
+        otp_code: None,
     }
 }
 

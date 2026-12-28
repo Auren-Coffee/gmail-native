@@ -14,6 +14,7 @@ pub mod draft;
 pub mod label;
 pub mod message;
 pub mod notify;
+pub mod otp;
 pub mod shortcuts;
 pub mod snooze;
 pub mod thread;

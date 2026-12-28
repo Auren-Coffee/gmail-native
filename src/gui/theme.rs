@@ -1,5 +1,6 @@
-//! Look and feel: Gmail-like colours in light and dark, one icon font, optional system fonts
-//! as a fallback for scripts egui's built-in fonts do not cover (CJK, Arabic, ...).
+//! Look and feel: soft warm-neutral desktop surface with restrained dusty-rose accents,
+//! crisp tabular typography, one icon font, and optional system fonts as a fallback for
+//! scripts egui's built-in fonts do not cover (CJK, Arabic, ...).
 
 use egui::{
     Color32, Context, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
@@ -24,14 +25,106 @@ pub fn star_color() -> Color32 {
     palette::active().star.color()
 }
 
+/// Elevated white (or charcoal in dark mode) surface for the main inbox card and dialogs.
+pub fn card_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x1f, 0x1c, 0x1d)
+    } else {
+        Color32::WHITE
+    }
+}
+
+/// Soft blush-rose pill fill used for Compose, the active sidebar mailbox, and active tab.
+pub fn pill_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x3b, 0x2a, 0x2d)
+    } else {
+        Color32::from_rgb(0xee, 0xda, 0xd8)
+    }
+}
+
+/// Subtle fill for the rounded top search bar.
+pub fn search_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x28, 0x24, 0x25)
+    } else {
+        Color32::from_rgb(0xed, 0xe9, 0xe9)
+    }
+}
+
+/// Subtle fill for hovered list rows and nav items.
+pub fn row_hover_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x27, 0x23, 0x24)
+    } else {
+        Color32::from_rgb(0xf8, 0xf4, 0xf4)
+    }
+}
+
+/// Subtle blush fill for selected list rows.
+pub fn row_selected_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x33, 0x24, 0x26)
+    } else {
+        Color32::from_rgb(0xf6, 0xe9, 0xe8)
+    }
+}
+
+/// Quiet neutral pill fill for secondary sidebar badges (e.g. Drafts count).
+pub fn badge_fill(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x2e, 0x29, 0x2a)
+    } else {
+        Color32::from_rgb(0xea, 0xe5, 0xe5)
+    }
+}
+
+/// Delicate 1px hairline border/divider colour.
+pub fn hairline(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x32, 0x2c, 0x2e)
+    } else {
+        Color32::from_rgb(0xe6, 0xe0, 0xe0)
+    }
+}
+
+pub fn hairline_stroke(dark: bool) -> Stroke {
+    Stroke::new(1.0, hairline(dark))
+}
+
+pub fn strong_text(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0xf2, 0xed, 0xed)
+    } else {
+        Color32::from_rgb(0x22, 0x1d, 0x1d)
+    }
+}
+
+pub fn body_text(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0xcb, 0xc3, 0xc3)
+    } else {
+        Color32::from_rgb(0x47, 0x41, 0x42)
+    }
+}
+
+pub fn muted_text(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x94, 0x8b, 0x8c)
+    } else {
+        Color32::from_rgb(0x78, 0x71, 0x72)
+    }
+}
+
 /// Call once per frame, before drawing: records the active theme and picks up edits to
 /// `ui-colors.toml` made while the app is running.
 pub fn begin_frame(ctx: &Context, dark: bool) {
     palette::set_dark(dark);
     if palette::reload_if_changed() {
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
-            let colors = palette::palette_for(matches!(theme, egui::Theme::Dark));
-            ctx.style_mut_of(theme, |style| apply_palette(style, &colors));
+            let is_dark = matches!(theme, egui::Theme::Dark);
+            let colors = palette::palette_for(is_dark);
+            ctx.style_mut_of(theme, |style| apply_palette(style, &colors, is_dark));
         }
         ctx.request_repaint();
     }
@@ -39,16 +132,56 @@ pub fn begin_frame(ctx: &Context, dark: bool) {
     ctx.request_repaint_after(std::time::Duration::from_secs(2));
 }
 
-fn apply_palette(style: &mut egui::Style, colors: &palette::Palette) {
+fn apply_palette(style: &mut egui::Style, colors: &palette::Palette, dark: bool) {
+    let border = hairline(dark);
+    let strong = strong_text(dark);
+    let body = body_text(dark);
+    let surface = card_fill(dark);
+    let hover = row_hover_fill(dark);
+
     style.visuals.panel_fill = colors.panel.color();
     style.visuals.window_fill = colors.window.color();
+    style.visuals.faint_bg_color = hover;
+    style.visuals.extreme_bg_color = surface;
     style.visuals.hyperlink_color = colors.link.color();
-    style.visuals.selection.bg_fill = colors.accent.color().gamma_multiply(0.55);
+    style.visuals.window_stroke = Stroke::new(1.0, border);
+    style.visuals.selection.bg_fill = pill_fill(dark);
+    style.visuals.selection.stroke = Stroke::new(1.0, colors.accent.color());
+
+    // Refine widget fills and borders so checkboxes, inputs, and buttons look crisp and modern.
+    style.visuals.widgets.noninteractive.bg_fill = surface;
+    style.visuals.widgets.noninteractive.weak_bg_fill = surface;
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border);
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, body);
+
+    style.visuals.widgets.inactive.bg_fill = surface;
+    style.visuals.widgets.inactive.weak_bg_fill = search_fill(dark);
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, border);
+    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, body);
+
+    style.visuals.widgets.hovered.bg_fill = hover;
+    style.visuals.widgets.hovered.weak_bg_fill = if dark {
+        Color32::from_rgb(0x2f, 0x2a, 0x2b)
+    } else {
+        Color32::from_rgb(0xf0, 0xeb, 0xeb)
+    };
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, colors.accent.color().gamma_multiply(0.55));
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, strong);
+
+    style.visuals.widgets.active.bg_fill = pill_fill(dark);
+    style.visuals.widgets.active.weak_bg_fill = pill_fill(dark);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, colors.accent.color());
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, strong);
+
+    style.visuals.widgets.open.bg_fill = hover;
+    style.visuals.widgets.open.weak_bg_fill = hover;
+    style.visuals.widgets.open.bg_stroke = Stroke::new(1.0, border);
+    style.visuals.widgets.open.fg_stroke = Stroke::new(1.0, strong);
 }
 
 /// Horizontal breathing room used consistently around the header, sidebar and the main
 /// content panel, so none of them feels glued to the window edge.
-pub const PANEL_MARGIN: i8 = 20;
+pub const PANEL_MARGIN: i8 = 18;
 
 pub fn apply_color_scheme(ctx: &Context, pref: ColorSchemePref) {
     ctx.set_theme(match pref {
@@ -199,26 +332,24 @@ pub fn install(ctx: &Context) {
     ctx.set_fonts(fonts);
 
     for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let is_dark = matches!(theme, egui::Theme::Dark);
         ctx.style_mut_of(theme, |style| {
-            // Default egui sizing (≈14px body text, 8px spacing) reads as cramped and tiny on
-            // a modern desktop display. Scale everything up a notch for a roomier, easier to
-            // read layout closer to a native app than a dense web page.
             style.text_styles = [
-                (TextStyle::Heading, FontId::proportional(24.0)),
-                (TextStyle::Body, FontId::proportional(15.5)),
-                (TextStyle::Monospace, FontId::monospace(14.5)),
-                (TextStyle::Button, FontId::proportional(15.5)),
-                (TextStyle::Small, FontId::proportional(13.0)),
+                (TextStyle::Heading, FontId::proportional(22.0)),
+                (TextStyle::Body, FontId::proportional(14.5)),
+                (TextStyle::Monospace, FontId::monospace(13.5)),
+                (TextStyle::Button, FontId::proportional(14.5)),
+                (TextStyle::Small, FontId::proportional(12.5)),
             ]
             .into();
-            style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+            style.spacing.item_spacing = egui::vec2(8.0, 6.0);
             style.spacing.button_padding = egui::vec2(12.0, 7.0);
             style.spacing.interact_size.y = 28.0;
-            style.spacing.icon_width = 18.0;
-            style.spacing.icon_width_inner = 10.0;
-            style.spacing.scroll.bar_width = 10.0;
-            style.visuals.window_corner_radius = 12.0.into();
-            style.visuals.menu_corner_radius = 10.0.into();
+            style.spacing.icon_width = 16.0;
+            style.spacing.icon_width_inner = 8.0;
+            style.spacing.scroll.bar_width = 8.0;
+            style.visuals.window_corner_radius = 14.0.into();
+            style.visuals.menu_corner_radius = 12.0.into();
             for widget in [
                 &mut style.visuals.widgets.noninteractive,
                 &mut style.visuals.widgets.inactive,
@@ -228,25 +359,25 @@ pub fn install(ctx: &Context) {
             ] {
                 widget.corner_radius = 8.0.into();
             }
-            style.visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-            apply_palette(
-                style,
-                &palette::palette_for(matches!(theme, egui::Theme::Dark)),
-            );
-            // Smooth, quick transitions so hover/selection states fade instead of snapping,
-            // which is a big part of what makes an immediate-mode UI feel "native".
+            apply_palette(style, &palette::palette_for(is_dark), is_dark);
             style.animation_time = 0.12;
         });
     }
 }
 
-/// The frame used for the header, sidebar and content panels: the panel's normal background,
-/// but with generous margins instead of egui's default 8px so content never touches the
-/// window edge.
+/// The frame used for the header, sidebar and content panels.
 pub fn panel_frame(style: &egui::Style, margin: egui::Margin) -> egui::Frame {
     egui::Frame::new()
         .inner_margin(margin)
         .fill(style.visuals.panel_fill)
+}
+
+/// Rounded elevated card frame used to contain the main inbox list and open conversations.
+pub fn card_frame(dark: bool) -> egui::Frame {
+    egui::Frame::new()
+        .fill(card_fill(dark))
+        .stroke(hairline_stroke(dark))
+        .corner_radius(16.0)
 }
 
 /// Appends a few widely installed OS fonts after egui's own, only if they exist, so
@@ -308,7 +439,7 @@ fn fallback_font_candidates() -> Vec<std::path::PathBuf> {
     ])
 }
 
-/// A stable pastel colour for an avatar, from the sender's address.
+/// A stable, tastefully saturated colour for an avatar, from the sender's address.
 pub fn avatar_color(seed: &str) -> Color32 {
     let mut hash: u32 = 2_166_136_261;
     for byte in seed.to_lowercase().bytes() {
@@ -316,14 +447,90 @@ pub fn avatar_color(seed: &str) -> Color32 {
         hash = hash.wrapping_mul(16_777_619);
     }
     const PALETTE: [Color32; 8] = [
-        Color32::from_rgb(0xd9, 0x3f, 0x3f),
-        Color32::from_rgb(0xe0, 0x7a, 0x1f),
-        Color32::from_rgb(0xc9, 0x9a, 0x06),
-        Color32::from_rgb(0x2e, 0x9e, 0x5b),
-        Color32::from_rgb(0x1a, 0x9a, 0x9a),
-        Color32::from_rgb(0x1a, 0x73, 0xe8),
-        Color32::from_rgb(0x7b, 0x4d, 0xd1),
-        Color32::from_rgb(0xc2, 0x3b, 0x8a),
+        Color32::from_rgb(0xc6, 0x43, 0x47),
+        Color32::from_rgb(0xd4, 0x76, 0x26),
+        Color32::from_rgb(0x8a, 0x6b, 0x5c),
+        Color32::from_rgb(0x2f, 0x94, 0x5a),
+        Color32::from_rgb(0x2b, 0x86, 0x8f),
+        Color32::from_rgb(0x45, 0x69, 0xb8),
+        Color32::from_rgb(0x70, 0x52, 0xc9),
+        Color32::from_rgb(0xb8, 0x43, 0x82),
     ];
     PALETTE[(hash as usize) % PALETTE.len()]
+}
+
+/// Paints a subtle mathematical/geometric boundary pattern onto the outer window canvas
+/// (golden-ratio compass arcs, harmonic sine curves, dot-grid matrices, and crosshair ticks).
+/// Drawn strictly at very low opacity behind the rounded cards so content stays spotless.
+pub fn paint_boundary_pattern(painter: &egui::Painter, rect: egui::Rect, dark: bool) {
+    let base_rgb = if dark {
+        (0xd8, 0xa8, 0xaa)
+    } else {
+        (0xb5, 0x8d, 0x8e)
+    };
+    let line_soft = Color32::from_rgba_unmultiplied(base_rgb.0, base_rgb.1, base_rgb.2, if dark { 24 } else { 32 });
+    let line_faint = Color32::from_rgba_unmultiplied(base_rgb.0, base_rgb.1, base_rgb.2, if dark { 14 } else { 18 });
+    let dot_col = Color32::from_rgba_unmultiplied(base_rgb.0, base_rgb.1, base_rgb.2, if dark { 42 } else { 54 });
+
+    // 1. Golden-ratio concentric compass arcs anchored near top-right & bottom-left corners.
+    const PHI: f32 = 1.618_034;
+    let tr = egui::pos2(rect.right() - 28.0, rect.top() + 18.0);
+    let bl = egui::pos2(rect.left() + 24.0, rect.bottom() - 20.0);
+    for (i, radius) in [84.0_f32, 84.0 * PHI, 84.0 * PHI * PHI].iter().enumerate() {
+        let stroke = Stroke::new(if i == 0 { 1.0 } else { 0.85 }, if i == 0 { line_soft } else { line_faint });
+        painter.circle_stroke(tr, *radius, stroke);
+        painter.circle_stroke(bl, *radius * 0.85, stroke);
+    }
+
+    // 2. Delicate harmonic wave curves sweeping across the bottom-left and top-right margins.
+    let wave_points = |origin: egui::Pos2, span_x: f32, amp: f32, phase: f32| -> Vec<egui::Pos2> {
+        const STEPS: usize = 36;
+        (0..=STEPS)
+            .map(|i| {
+                let t = i as f32 / STEPS as f32;
+                let x = origin.x + t * span_x;
+                let y = origin.y + (t * std::f32::consts::TAU + phase).sin() * amp;
+                egui::pos2(x, y)
+            })
+            .collect()
+    };
+    let top_wave_origin = egui::pos2(rect.right() - 360.0, rect.top() + 34.0);
+    painter.add(egui::Shape::line(
+        wave_points(top_wave_origin, 360.0, 14.0, 0.0),
+        Stroke::new(1.0, line_faint),
+    ));
+    painter.add(egui::Shape::line(
+        wave_points(top_wave_origin + egui::vec2(0.0, 9.0), 360.0, 14.0, 0.7),
+        Stroke::new(0.9, line_soft),
+    ));
+    let bot_wave_origin = egui::pos2(rect.left(), rect.bottom() - 48.0);
+    painter.add(egui::Shape::line(
+        wave_points(bot_wave_origin, 320.0, 16.0, 0.4),
+        Stroke::new(1.0, line_faint),
+    ));
+    painter.add(egui::Shape::line(
+        wave_points(bot_wave_origin + egui::vec2(0.0, 10.0), 320.0, 16.0, 1.1),
+        Stroke::new(0.9, line_soft),
+    ));
+
+    // 3. Minimal architectural dot-grid matrices (5x3) in top margin & lower-left sidebar margin.
+    let draw_dot_grid = |origin: egui::Pos2, cols: usize, rows: usize, step: f32| {
+        for c in 0..cols {
+            for r in 0..rows {
+                let pos = origin + egui::vec2(c as f32 * step, r as f32 * step);
+                painter.circle_filled(pos, 1.35, dot_col);
+            }
+        }
+    };
+    draw_dot_grid(egui::pos2((rect.center().x + 120.0).min(rect.right() - 260.0), rect.top() + 18.0), 5, 3, 14.0);
+    draw_dot_grid(egui::pos2(rect.left() + 30.0, (rect.bottom() - 150.0).max(rect.top() + 260.0)), 5, 3, 14.0);
+
+    // 4. Tiny geometric crosshair ticks at the top-right and bottom-left golden-section marks.
+    let draw_cross = |center: egui::Pos2, half: f32| {
+        let s = Stroke::new(1.0, dot_col);
+        painter.hline((center.x - half)..=(center.x + half), center.y, s);
+        painter.vline(center.x, (center.y - half)..=(center.y + half), s);
+    };
+    draw_cross(egui::pos2(rect.right() - 14.0, rect.top() + 14.0), 4.5);
+    draw_cross(egui::pos2(rect.left() + 14.0, rect.bottom() - 14.0), 4.5);
 }

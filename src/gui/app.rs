@@ -3124,28 +3124,36 @@ impl Window {
     fn mail_ui(&mut self, ui: &mut egui::Ui) {
         let sidebar_visible = self.config.sidebar_visible;
         let style = ui.style().clone();
+        let dark = style.visuals.dark_mode;
+        // Subtle mathematical/geometric boundary pattern on the outer canvas margin.
+        theme::paint_boundary_pattern(ui.painter(), ui.max_rect(), dark);
         let header_frame =
-            theme::panel_frame(&style, egui::Margin::symmetric(theme::PANEL_MARGIN, 10)).stroke(
-                egui::Stroke::new(1.0, style.visuals.widgets.noninteractive.bg_stroke.color),
-            );
+            theme::panel_frame(&style, egui::Margin::symmetric(theme::PANEL_MARGIN, 10));
         egui::Panel::top("header")
             .frame(header_frame)
             .show(ui, |ui| {
                 self.header.ui(ui, sidebar_visible, &self.avatars);
             });
+        // Paint a subtle bottom hairline under the header bar only (no heavy 4-sided box).
+        let header_bottom = ui.cursor().top();
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            header_bottom,
+            theme::hairline_stroke(dark),
+        );
         if sidebar_visible {
             let sidebar_frame = theme::panel_frame(
                 &style,
                 egui::Margin {
                     left: theme::PANEL_MARGIN,
-                    right: 12,
+                    right: 10,
                     top: 14,
                     bottom: 14,
                 },
             );
             egui::Panel::left("sidebar")
                 .resizable(false)
-                .exact_size(248.0)
+                .exact_size(236.0)
                 .frame(sidebar_frame)
                 .show(ui, |ui| {
                     self.sidebar.ui(ui);
@@ -3154,7 +3162,15 @@ impl Window {
         let pane = self.config.reading_pane;
         let density = self.config.density;
         let thread_open = self.open_thread.is_some();
-        let content_frame = theme::panel_frame(&style, egui::Margin::same(theme::PANEL_MARGIN));
+        let content_frame = theme::panel_frame(
+            &style,
+            egui::Margin {
+                left: if sidebar_visible { 6 } else { theme::PANEL_MARGIN },
+                right: theme::PANEL_MARGIN,
+                top: 12,
+                bottom: 14,
+            },
+        );
         match pane {
             ReadingPane::Off => {
                 egui::CentralPanel::default_margins()

@@ -1,4 +1,4 @@
-//! The top bar: sidebar toggle, search, account menu, settings and shortcut help.
+//! The top bar: sidebar toggle, pill search bar, quick actions, and account menu.
 
 use egui::{Align, Layout, RichText, Ui};
 
@@ -8,6 +8,7 @@ use super::app::WindowInput;
 use super::icons;
 use super::images::Avatars;
 use super::msg::Tx;
+use super::theme;
 use super::widgets::{avatar, icon_button};
 
 pub enum HeaderInput {
@@ -52,41 +53,80 @@ impl Header {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, sidebar_visible: bool, avatars: &Avatars) {
+        let dark = ui.visuals().dark_mode;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.x = 10.0;
             if icon_button(ui, icons::LIST, "Show or hide the sidebar").clicked() {
                 self.tx.emit(WindowInput::ToggleSidebar(!sidebar_visible));
             }
-            ui.label(RichText::new("Gmail").strong().size(18.0));
-
-            let width = (ui.available_width() - 190.0).clamp(120.0, 620.0);
-            ui.add_space(8.0);
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text(format!("{}  Search mail", icons::MAGNIFYING_GLASS))
-                    .desired_width(width),
+            ui.label(
+                RichText::new("Gmail")
+                    .family(theme::bold_family())
+                    .size(19.0)
+                    .color(theme::strong_text(dark)),
             );
-            if std::mem::take(&mut self.focus_search) {
-                search.request_focus();
-            }
-            if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                self.tx
-                    .emit(WindowInput::Search(self.search.trim().to_owned()));
-            }
-            if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                if !self.search.is_empty() {
-                    self.search.clear();
-                    self.tx.emit(WindowInput::Search(String::new()));
-                }
-                search.surrender_focus();
-            }
-            if !self.search.is_empty() && icon_button(ui, icons::X, "Clear search").clicked() {
-                self.search.clear();
-                self.tx.emit(WindowInput::Search(String::new()));
-            }
+
+            ui.add_space(18.0);
+            let right_reserve = 148.0;
+            let search_width = (ui.available_width() - right_reserve).clamp(160.0, 560.0);
+
+            let search_frame = egui::Frame::new()
+                .fill(theme::search_fill(dark))
+                .corner_radius(20.0)
+                .inner_margin(egui::Margin::symmetric(14, 7));
+
+            search_frame.show(ui, |ui| {
+                ui.set_width(search_width - 28.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        RichText::new(icons::MAGNIFYING_GLASS)
+                            .size(16.0)
+                            .color(theme::muted_text(dark)),
+                    );
+                    let input_width =
+                        (ui.available_width() - if self.search.is_empty() { 0.0 } else { 26.0 })
+                            .max(60.0);
+                    let search = ui.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .frame(egui::Frame::NONE)
+                            .hint_text(RichText::new("Search mail").color(theme::muted_text(dark)))
+                            .desired_width(input_width),
+                    );
+                    if std::mem::take(&mut self.focus_search) {
+                        search.request_focus();
+                    }
+                    if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        self.tx
+                            .emit(WindowInput::Search(self.search.trim().to_owned()));
+                    }
+                    if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        if !self.search.is_empty() {
+                            self.search.clear();
+                            self.tx.emit(WindowInput::Search(String::new()));
+                        }
+                        search.surrender_focus();
+                    }
+                    if !self.search.is_empty()
+                        && icon_button(ui, icons::X, "Clear search").clicked()
+                    {
+                        self.search.clear();
+                        self.tx.emit(WindowInput::Search(String::new()));
+                    }
+                });
+            });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 self.account_menu(ui, avatars);
+                // Thin vertical divider separating account avatar from utility icons.
+                let (div_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(9.0, 20.0), egui::Sense::hover());
+                ui.painter().vline(
+                    div_rect.center().x,
+                    div_rect.y_range(),
+                    theme::hairline_stroke(dark),
+                );
                 if icon_button(ui, icons::GEAR, "Settings").clicked() {
                     self.tx.emit(WindowInput::OpenSettings);
                 }

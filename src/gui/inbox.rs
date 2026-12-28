@@ -102,6 +102,7 @@ pub struct Inbox {
     now: ZonedDateTime,
     /// Senders whose photo has already been asked for, so scrolling does not ask again.
     photos_requested: HashSet<String>,
+    copied_otp: Option<(String, std::time::Instant)>,
 }
 
 impl Inbox {
@@ -127,6 +128,7 @@ impl Inbox {
             scroll_to_top: false,
             now: ZonedDateTime::now(),
             photos_requested: HashSet::new(),
+            copied_otp: None,
         }
     }
 
@@ -413,29 +415,40 @@ impl Inbox {
     // ---- drawing -----------------------------------------------------------------------------
 
     pub fn ui(&mut self, ui: &mut Ui, avatars: &Avatars, density: Density) {
-        self.toolbar(ui);
-        if self.show_tabs {
-            self.tabs(ui);
-        }
-        ui.separator();
-        match self.view {
-            View::Loading => loading(ui, "Loading mail…"),
-            View::Empty => self.empty(ui),
-            View::Error => {
-                placeholder(
-                    ui,
-                    icons::WARNING_OCTAGON,
-                    "Couldn't load this view",
-                    &self.error,
-                    |ui| {
-                        if ui.button("Try again").clicked() {
-                            self.tx.emit(WindowInput::Refresh);
-                        }
-                    },
-                );
+        let dark = ui.visuals().dark_mode;
+        theme::card_frame(dark).show(ui, |ui| {
+            ui.set_min_size(Vec2::new(ui.available_width(), ui.available_height()));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            self.toolbar(ui, dark);
+            if self.show_tabs {
+                self.tabs(ui, dark);
             }
-            View::List => self.list(ui, avatars, density),
-        }
+            let (div_rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().hline(
+                div_rect.x_range(),
+                div_rect.center().y,
+                theme::hairline_stroke(dark),
+            );
+            match self.view {
+                View::Loading => loading(ui, "Loading mail…"),
+                View::Empty => self.empty(ui),
+                View::Error => {
+                    placeholder(
+                        ui,
+                        icons::WARNING_OCTAGON,
+                        "Couldn't load this view",
+                        &self.error,
+                        |ui| {
+                            if ui.button("Try again").clicked() {
+                                self.tx.emit(WindowInput::Refresh);
+                            }
+                        },
+                    );
+                }
+                View::List => self.list(ui, avatars, density, dark),
+            }
+        });
     }
 
     fn empty(&self, ui: &mut Ui) {
@@ -458,136 +471,199 @@ impl Inbox {
         placeholder(ui, icon, title, hint, |_| {});
     }
 
-    fn toolbar(&mut self, ui: &mut Ui) {
+    fn toolbar(&mut self, ui: &mut Ui, dark: bool) {
         let selected = self.rows.iter().filter(|r| r.selected).count();
-        ui.horizontal(|ui| {
-            let mut all = !self.rows.is_empty() && selected == self.rows.len();
-            let partial = selected > 0 && !all;
-            let mut check = all;
-            let response = ui.checkbox(&mut check, "");
-            if partial {
-                ui.painter().text(
-                    response.rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "–",
-                    egui::FontId::proportional(14.0),
-                    ui.visuals().text_color(),
-                );
-            }
-            if response.changed() {
-                all = check;
-                for row in &mut self.rows {
-                    row.selected = all;
-                }
-            }
-            if selected > 0 {
-                ui.label(format!("{selected} selected"));
-                let ids = self.selected_ids();
-                let bulk = |ui: &mut Ui,
-                            icon: &str,
-                            tip: &str,
-                            action: ThreadAction,
-                            tx: &Tx,
-                            ids: &Vec<ThreadId>| {
-                    if icon_button(ui, icon, tip).clicked() {
-                        tx.emit(WindowInput::Action {
-                            ids: ids.clone(),
-                            action,
-                        });
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(18, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let mut all = !self.rows.is_empty() && selected == self.rows.len();
+                    let partial = selected > 0 && !all;
+                    let mut check = all;
+                    let response = ui.checkbox(&mut check, "");
+                    if partial {
+                        ui.painter().text(
+                            response.rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "–",
+                            egui::FontId::proportional(14.0),
+                            theme::strong_text(dark),
+                        );
                     }
-                };
-                bulk(
-                    ui,
-                    icons::ARCHIVE,
-                    "Archive",
-                    ThreadAction::Archive,
-                    &self.tx,
-                    &ids,
-                );
-                bulk(
-                    ui,
-                    icons::TRASH,
-                    "Move to Trash",
-                    ThreadAction::Trash,
-                    &self.tx,
-                    &ids,
-                );
-                bulk(
-                    ui,
-                    icons::WARNING_OCTAGON,
-                    "Report spam",
-                    ThreadAction::ReportSpam,
-                    &self.tx,
-                    &ids,
-                );
-                bulk(
-                    ui,
-                    icons::ENVELOPE_SIMPLE_OPEN,
-                    "Mark as read",
-                    ThreadAction::MarkRead,
-                    &self.tx,
-                    &ids,
-                );
-                bulk(
-                    ui,
-                    icons::ENVELOPE_SIMPLE,
-                    "Mark as unread",
-                    ThreadAction::MarkUnread,
-                    &self.tx,
-                    &ids,
-                );
-                if icon_button(ui, icons::CLOCK, "Snooze").clicked() {
-                    self.out(WindowInput::OpenSnooze(OverlayTarget::Threads(ids.clone())));
-                }
-                if icon_button(ui, icons::TAG, "Label as…").clicked() {
-                    self.out(WindowInput::OpenLabels(OverlayTarget::Threads(ids)));
-                }
-            } else if icon_button(ui, icons::ARROW_CLOCKWISE, "Refresh").clicked() {
-                self.out(WindowInput::Refresh);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.loading_more {
-                    ui.spinner();
-                }
-                ui.weak(&self.range);
+                    if response.changed() {
+                        all = check;
+                        for row in &mut self.rows {
+                            row.selected = all;
+                        }
+                    }
+                    if selected > 0 {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("{selected} selected"))
+                                .size(13.5)
+                                .color(theme::strong_text(dark)),
+                        );
+                        ui.add_space(4.0);
+                        let ids = self.selected_ids();
+                        let bulk = |ui: &mut Ui,
+                                    icon: &str,
+                                    tip: &str,
+                                    action: ThreadAction,
+                                    tx: &Tx,
+                                    ids: &Vec<ThreadId>| {
+                            if icon_button(ui, icon, tip).clicked() {
+                                tx.emit(WindowInput::Action {
+                                    ids: ids.clone(),
+                                    action,
+                                });
+                            }
+                        };
+                        bulk(
+                            ui,
+                            icons::ARCHIVE,
+                            "Archive",
+                            ThreadAction::Archive,
+                            &self.tx,
+                            &ids,
+                        );
+                        bulk(
+                            ui,
+                            icons::TRASH,
+                            "Move to Trash",
+                            ThreadAction::Trash,
+                            &self.tx,
+                            &ids,
+                        );
+                        bulk(
+                            ui,
+                            icons::WARNING_OCTAGON,
+                            "Report spam",
+                            ThreadAction::ReportSpam,
+                            &self.tx,
+                            &ids,
+                        );
+                        bulk(
+                            ui,
+                            icons::ENVELOPE_SIMPLE_OPEN,
+                            "Mark as read",
+                            ThreadAction::MarkRead,
+                            &self.tx,
+                            &ids,
+                        );
+                        bulk(
+                            ui,
+                            icons::ENVELOPE_SIMPLE,
+                            "Mark as unread",
+                            ThreadAction::MarkUnread,
+                            &self.tx,
+                            &ids,
+                        );
+                        if icon_button(ui, icons::CLOCK, "Snooze").clicked() {
+                            self.out(WindowInput::OpenSnooze(OverlayTarget::Threads(ids.clone())));
+                        }
+                        if icon_button(ui, icons::TAG, "Label as…").clicked() {
+                            self.out(WindowInput::OpenLabels(OverlayTarget::Threads(ids)));
+                        }
+                    } else if icon_button(ui, icons::ARROW_CLOCKWISE, "Refresh").clicked() {
+                        self.out(WindowInput::Refresh);
+                    }
+                    // Clear expired "Copied" feedback indicator.
+                    if let Some((_, at)) = &self.copied_otp {
+                        if at.elapsed() > std::time::Duration::from_secs(2) {
+                            self.copied_otp = None;
+                        }
+                    }
+                    // Newest code across visible threads automatically replaces any older one.
+                    let latest_otp = self
+                        .rows
+                        .iter()
+                        .max_by_key(|r| r.thread.last_message_at)
+                        .and_then(|r| {
+                            crate::models::otp::extract_from_thread(
+                                &r.thread.subject,
+                                &r.thread.snippet,
+                            )
+                        });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !self.range.is_empty() {
+                            ui.label(
+                                RichText::new(&self.range)
+                                    .size(13.0)
+                                    .color(theme::muted_text(dark)),
+                            );
+                        }
+                        if self.loading_more {
+                            ui.add(egui::Spinner::new().size(14.0));
+                        }
+                        if let Some(code) = latest_otp {
+                            let is_copied = self
+                                .copied_otp
+                                .as_ref()
+                                .is_some_and(|(c, _)| c == &code);
+                            let label = if is_copied {
+                                format!("{}  Copied", icons::CHECK)
+                            } else {
+                                format!("Latest code  {code}")
+                            };
+                            let pill = egui::Button::new(
+                                RichText::new(label)
+                                    .size(12.0)
+                                    .family(theme::bold_family())
+                                    .color(theme::strong_text(dark)),
+                            )
+                            .fill(theme::pill_fill(dark))
+                            .stroke(theme::hairline_stroke(dark))
+                            .corner_radius(12.0);
+                            if ui
+                                .add(pill)
+                                .on_hover_text("Copy latest verification code (auto-clears in 45s)")
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                crate::services::notifications::copy_secret_with_ttl(
+                                    code.clone(),
+                                    crate::services::notifications::OTP_CLIPBOARD_TTL_SECS,
+                                );
+                                self.copied_otp = Some((code, std::time::Instant::now()));
+                            }
+                        }
+                    });
+                });
             });
-        });
     }
 
-    /// The category tabs: large and centred. The active one gets the same flat, softly red
-    /// pill as the selected mailbox in the sidebar (and the same plain hover fill); there is
-    /// no glow. Drawn by hand so the row can be centred exactly.
-    fn tabs(&mut self, ui: &mut Ui) {
-        const GAP: f32 = 22.0;
-        const PAD: Vec2 = Vec2::new(24.0, 11.0);
-        const ICON_GAP: f32 = 9.0;
-        const ROW_MARGIN: f32 = 6.0;
+    /// Refined, centred category pill tabs (`Primary`, `Promotions`, `Social`).
+    fn tabs(&mut self, ui: &mut Ui, dark: bool) {
+        const GAP: f32 = 14.0;
+        const PAD: Vec2 = Vec2::new(18.0, 8.0);
+        const ICON_GAP: f32 = 8.0;
+        const ROW_MARGIN_TOP: f32 = 2.0;
+        const ROW_MARGIN_BOTTOM: f32 = 10.0;
 
         let categories = self.categories.clone();
-        let accent = theme::accent();
-        let text_color = ui.visuals().text_color();
-        let strong_color = ui.visuals().strong_text_color();
-        let hover_fill = ui.visuals().widgets.hovered.weak_bg_fill;
+        let pill_fill = theme::pill_fill(dark);
+        let hover_fill = theme::row_hover_fill(dark);
+        let body_color = theme::body_text(dark);
+        let strong_color = theme::strong_text(dark);
 
-        // Lay out every tab first so the whole row can be centred.
         let mut tabs = Vec::with_capacity(categories.len());
         for category in &categories {
             let active = *category == self.active_category;
-            let icon_color = icons::category_color(*category);
+            let color = if active { strong_color } else { body_color };
             let title_font = if active {
-                FontId::new(18.0, theme::bold_family())
+                FontId::new(14.5, theme::bold_family())
             } else {
-                FontId::proportional(18.0)
+                FontId::proportional(14.5)
             };
-            let title_color = if active { strong_color } else { text_color };
             let icon = ui.painter().layout_no_wrap(
                 icons::for_category(*category).to_owned(),
-                FontId::proportional(22.0),
-                icon_color,
+                FontId::proportional(17.0),
+                color,
             );
-            let title =
-                ui.painter()
-                    .layout_no_wrap(category.title().to_owned(), title_font, title_color);
+            let title = ui
+                .painter()
+                .layout_no_wrap(category.title().to_owned(), title_font, color);
             let size = Vec2::new(
                 icon.size().x + ICON_GAP + title.size().x + PAD.x * 2.0,
                 icon.size().y.max(title.size().y) + PAD.y * 2.0,
@@ -598,12 +674,10 @@ impl Inbox {
         let total_width = tabs.iter().map(|t| t.4.x).sum::<f32>() + GAP * (count - 1.0).max(0.0);
         let row_height = tabs.iter().map(|t| t.4.y).fold(0.0, f32::max);
 
-        ui.add_space(ROW_MARGIN);
+        ui.add_space(ROW_MARGIN_TOP);
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::hover());
-        let mut x = row.center().x - total_width / 2.0;
-        // Never start left of the row when the window is narrower than the tabs.
-        x = x.max(row.left());
+        let mut x = (row.center().x - total_width / 2.0).max(row.left() + 12.0);
 
         for (index, (category, active, icon, title, size)) in tabs.into_iter().enumerate() {
             let rect =
@@ -616,12 +690,10 @@ impl Inbox {
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
-            // Same look as the selected row in the sidebar: a flat accent tint, radius 16.
             if active {
-                ui.painter()
-                    .rect_filled(rect, 16.0, accent.gamma_multiply(0.22));
+                ui.painter().rect_filled(rect, 18.0, pill_fill);
             } else if response.hovered() {
-                ui.painter().rect_filled(rect, 16.0, hover_fill);
+                ui.painter().rect_filled(rect, 18.0, hover_fill);
             }
             let painter = ui.painter();
             let icon_pos = egui::pos2(rect.left() + PAD.x, rect.center().y - icon.size().y / 2.0);
@@ -636,10 +708,10 @@ impl Inbox {
                 self.out(WindowInput::CategorySelected(category));
             }
         }
-        ui.add_space(ROW_MARGIN);
+        ui.add_space(ROW_MARGIN_BOTTOM);
     }
 
-    fn list(&mut self, ui: &mut Ui, avatars: &Avatars, density: Density) {
+    fn list(&mut self, ui: &mut Ui, avatars: &Avatars, density: Density, dark: bool) {
         let row_height = density.row_height();
         let total = self.rows.len();
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -655,6 +727,7 @@ impl Inbox {
         let mut row_action: Option<(ThreadId, ThreadAction)> = None;
         let mut snooze_for: Option<ThreadId> = None;
         let mut new_cursor: Option<usize> = None;
+        let mut copied_now: Option<String> = None;
 
         let mut visible_end = 0usize;
         let output = scroll.show_rows(ui, row_height, total, |ui, range| {
@@ -672,15 +745,14 @@ impl Inbox {
             }
             for index in range {
                 let is_cursor = self.cursor == Some(index);
-                // Ask for the sender's photo once; until it arrives (or if there is none)
-                // the row shows a coloured circle with their initial.
                 if let Some(email) = self.rows[index].thread.sender_emails.last() {
                     if !avatars.has(email) && self.photos_requested.insert(email.clone()) {
                         self.tx.emit(WindowInput::NeedSenderPhoto(email.clone()));
                     }
                 }
                 let row = &mut self.rows[index];
-                let outcome = draw_row(ui, row, is_cursor, row_height, &self.now, avatars);
+                let copied_ref = self.copied_otp.as_ref().map(|(c, _)| c.as_str());
+                let outcome = draw_row(ui, row, is_cursor, row_height, &self.now, avatars, dark, copied_ref);
                 if outcome.clicked {
                     new_cursor = Some(index);
                     open = Some(row.thread.id.clone());
@@ -691,10 +763,16 @@ impl Inbox {
                 if outcome.snooze {
                     snooze_for = Some(row.thread.id.clone());
                 }
+                if let Some(code) = outcome.copied_code {
+                    copied_now = Some(code);
+                }
             }
         });
         let _ = output;
 
+        if let Some(code) = copied_now {
+            self.copied_otp = Some((code, std::time::Instant::now()));
+        }
         if let Some(c) = new_cursor {
             self.cursor = Some(c);
         }
@@ -754,12 +832,55 @@ fn empty_message(mailbox: &Mailbox, searching: bool) -> (&'static str, &'static 
     (icon, title, hint)
 }
 
+/// Strips accidental raw HTML boilerplate (e.g. `<!doctype html> <html lang="en">...`) from a
+/// snippet and collapses repeated whitespace so row previews always read cleanly.
+fn clean_snippet(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let looks_html = lower.starts_with("<!doctype")
+        || lower.starts_with("<html")
+        || lower.starts_with("<head")
+        || lower.contains("<meta ")
+        || lower.contains("<style");
+
+    let stripped = if looks_html {
+        let mut out = String::with_capacity(trimmed.len());
+        let mut in_tag = false;
+        for ch in trimmed.chars() {
+            match ch {
+                '<' => {
+                    in_tag = true;
+                    out.push(' ');
+                }
+                '>' => in_tag = false,
+                _ if !in_tag => out.push(ch),
+                _ => {}
+            }
+        }
+        out
+    } else {
+        trimmed.to_owned()
+    };
+
+    let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if looks_html && collapsed.is_empty() {
+        String::new()
+    } else {
+        collapsed
+    }
+}
+
 struct RowOutcome {
     clicked: bool,
     action: Option<ThreadAction>,
     snooze: bool,
+    copied_code: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_row(
     ui: &mut Ui,
     row: &mut Row,
@@ -767,11 +888,14 @@ fn draw_row(
     height: f32,
     now: &ZonedDateTime,
     avatars: &Avatars,
+    dark: bool,
+    copied_code: Option<&str>,
 ) -> RowOutcome {
     let mut outcome = RowOutcome {
         clicked: false,
         action: None,
         snooze: false,
+        copied_code: None,
     };
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
@@ -779,69 +903,103 @@ fn draw_row(
         return outcome;
     }
     let hovered = response.contains_pointer();
-    let visuals = ui.visuals().clone();
     let thread = &mut row.thread;
 
-    // A single, uniform row background. Read and unread messages share the same background
-    // (as in Gmail itself) and are told apart by weight and the unread dot below — flipping
-    // the whole row's fill color per read-state here used to produce a jarring checkerboard
-    // down the list. Hover and selection get a soft, rounded, animated highlight instead of a
-    // hard-edged flat rectangle.
+    // Clean, consistent row fill: selected gets a soft blush tint, hover gets a gentle neutral
+    // tint, and at rest every row sits crisply on the white/charcoal card surface.
     let hover_t = ui
         .ctx()
         .animate_bool(response.id.with("row-hover"), hovered || is_cursor);
-    if row.selected {
-        ui.painter()
-            .rect_filled(rect.shrink(1.5), 8.0, theme::accent().gamma_multiply(0.16));
+    let row_bg = if row.selected {
+        Some(theme::row_selected_fill(dark))
     } else if hover_t > 0.0 {
-        let bg = visuals.widgets.hovered.bg_fill.gamma_multiply(hover_t);
-        ui.painter().rect_filled(rect.shrink(1.5), 8.0, bg);
+        Some(theme::row_hover_fill(dark).gamma_multiply(hover_t))
+    } else {
+        None
+    };
+    if let Some(bg) = row_bg {
+        ui.painter().rect_filled(rect, 0.0, bg);
     }
-    // The keyboard cursor gets its own mark, so it is not mistaken for a mouse hover.
+
+    // Keyboard cursor bar on the far left edge.
     if is_cursor {
         let bar = egui::Rect::from_min_size(
-            rect.left_top() + Vec2::new(0.5, 6.0),
-            Vec2::new(2.5, (rect.height() - 12.0).max(0.0)),
+            rect.left_top() + Vec2::new(0.0, 6.0),
+            Vec2::new(3.0, (rect.height() - 12.0).max(0.0)),
         );
         ui.painter().rect_filled(bar, 1.5, theme::accent());
     }
-    // A faint separator between rows gives the list structure without needing a background
-    // color change.
+
+    // Delicate bottom hairline divider between rows.
     ui.painter().hline(
         rect.x_range(),
         rect.bottom(),
-        visuals.widgets.noninteractive.bg_stroke,
+        theme::hairline_stroke(dark),
     );
+
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+
+    // Unread dot tucked cleanly inside the left gutter.
     if thread.unread {
         ui.painter().circle_filled(
-            egui::pos2(rect.left() + 7.0, rect.center().y),
+            egui::pos2(rect.left() + 9.0, rect.center().y),
             3.0,
             theme::unread_dot(),
         );
     }
 
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(18.0, 0.0)))
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    let ui2 = &mut child;
-    ui2.spacing_mut().item_spacing.x = 8.0;
-    // Row text must not swallow clicks meant to open the conversation.
-    ui2.style_mut().interaction.selectable_labels = false;
+    // Fixed, deterministic column geometry so every single row aligns to the exact pixel.
+    let left_pad = 20.0;
+    let right_pad = 18.0;
+    let check_w = 22.0;
+    let star_w = 26.0;
+    let diameter = (height - 16.0).clamp(22.0, 32.0);
+    let date_w = 82.0;
+    let attach_w = 20.0;
+    let sender_w = (width * 0.20).clamp(120.0, 200.0);
 
-    // Selection checkbox and star.
+    let x_check = rect.left() + left_pad;
+    let x_star = x_check + check_w + 6.0;
+    let x_avatar = x_star + star_w + 6.0;
+    let x_sender = x_avatar + diameter + 12.0;
+    let x_text = x_sender + sender_w + 14.0;
+    let right_edge = rect.right() - right_pad;
+    let x_date = right_edge - date_w;
+    let otp_code = crate::models::otp::extract_from_thread(&thread.subject, &thread.snippet);
+    let otp_w = if otp_code.is_some() && !hovered { 78.0 } else { 0.0 };
+    let text_right = (x_date - attach_w - otp_w - 8.0).max(x_text + 40.0);
+
+    // 1. Checkbox column.
+    let check_rect = egui::Rect::from_min_size(
+        egui::pos2(x_check, rect.top()),
+        Vec2::new(check_w, height),
+    );
+    let mut check_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(check_rect)
+            .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+    );
     let mut selected = row.selected;
-    if ui2.checkbox(&mut selected, "").changed() {
+    if check_ui.checkbox(&mut selected, "").changed() {
         row.selected = selected;
     }
+
+    // 2. Star column.
+    let star_rect = egui::Rect::from_min_size(
+        egui::pos2(x_star, rect.top()),
+        Vec2::new(star_w, height),
+    );
+    let mut star_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(star_rect)
+            .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+    );
     let star = if thread.starred {
-        icon_toggle(ui2, icons::filled_star(), true, "Starred")
+        icon_toggle(&mut star_ui, icons::filled_star(), true, "Starred")
     } else {
-        icon_toggle(ui2, RichText::new(icons::STAR), false, "Not starred")
+        icon_toggle(&mut star_ui, RichText::new(icons::STAR), false, "Not starred")
     };
     if star.clicked() {
         outcome.action = Some(if thread.starred {
@@ -851,13 +1009,20 @@ fn draw_row(
         });
     }
 
-    // The latest sender's round avatar, sized to the row: their photo when there is one,
-    // otherwise a coloured circle with an initial.
+    // 3. Avatar column.
+    let avatar_rect = egui::Rect::from_min_size(
+        egui::pos2(x_avatar, rect.center().y - diameter / 2.0),
+        Vec2::splat(diameter),
+    );
+    let mut avatar_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(avatar_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
     let sender_email = thread.sender_emails.last().map_or("", String::as_str);
     let sender_name = thread.participants.last().map_or("", String::as_str);
-    let diameter = (height - 14.0).clamp(20.0, 40.0);
     avatar(
-        ui2,
+        &mut avatar_ui,
         avatars,
         if sender_email.is_empty() {
             sender_name
@@ -868,37 +1033,52 @@ fn draw_row(
         diameter,
     );
 
-    // Right-hand side first (date or hover actions), then the text takes the rest.
-    let date_width = 92.0;
-    let sender_width = (width * 0.26).clamp(110.0, 220.0);
-    let weight = |text: String, unread: bool| {
-        let t = RichText::new(text);
-        if unread {
-            t.family(theme::bold_family()).strong()
-        } else {
-            t
-        }
-    };
-    ui2.add_sized(
-        [sender_width, height],
-        egui::Label::new(weight(thread.participants_display(), thread.unread)).truncate(),
+    // 4. Sender column — strictly LEFT-aligned inside its fixed rect.
+    let sender_rect = egui::Rect::from_min_size(
+        egui::pos2(x_sender, rect.top()),
+        Vec2::new(sender_w, height),
     );
-
-    let text_width = (ui2.available_width() - date_width - 12.0).max(40.0);
-    let mut line = egui::text::LayoutJob::default();
-    let strong = visuals.strong_text_color();
-    let weak = visuals.weak_text_color();
-    // Same size as the sender beside it (the default format would be smaller).
-    let body_size = egui::TextStyle::Body.resolve(ui2.style()).size;
-    let subject_font = if thread.unread {
-        FontId::new(body_size, theme::bold_family())
+    let mut sender_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(sender_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    sender_ui.style_mut().interaction.selectable_labels = false;
+    let sender_text = if thread.unread {
+        RichText::new(thread.participants_display())
+            .family(theme::bold_family())
+            .size(14.0)
+            .color(theme::strong_text(dark))
     } else {
-        FontId::proportional(body_size)
+        RichText::new(thread.participants_display())
+            .size(14.0)
+            .color(theme::body_text(dark))
+    };
+    sender_ui.add(egui::Label::new(sender_text).truncate());
+
+    // 5. Subject + snippet column — strictly LEFT-aligned inside its flexible rect.
+    //    (Using `Layout::left_to_right(Align::Center)` instead of `add_sized` ensures short
+    //    subjects never drift toward the horizontal center of the row.)
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(x_text, rect.top()),
+        egui::pos2(text_right, rect.bottom()),
+    );
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    text_ui.style_mut().interaction.selectable_labels = false;
+    let mut line = egui::text::LayoutJob::default();
+    let subject_font = if thread.unread {
+        FontId::new(14.0, theme::bold_family())
+    } else {
+        FontId::proportional(14.0)
     };
     let subject_color = if thread.unread {
-        strong
+        theme::strong_text(dark)
     } else {
-        visuals.text_color()
+        theme::body_text(dark)
     };
     line.append(
         if thread.subject.is_empty() {
@@ -913,61 +1093,155 @@ fn draw_row(
             ..Default::default()
         },
     );
-    if !thread.snippet.is_empty() {
+    let snippet = clean_snippet(&thread.snippet);
+    if !snippet.is_empty() {
         line.append(
-            &format!("  –  {}", thread.snippet),
+            &format!("  –  {snippet}"),
             0.0,
             egui::TextFormat {
-                font_id: FontId::proportional(body_size),
-                color: weak,
+                font_id: FontId::proportional(14.0),
+                color: theme::muted_text(dark),
                 ..Default::default()
             },
         );
     }
-    line.wrap.max_width = text_width;
+    line.wrap.max_width = text_rect.width().max(40.0);
     line.wrap.max_rows = 1;
     line.wrap.break_anywhere = true;
-    ui2.add_sized([text_width, height], egui::Label::new(line));
+    text_ui.add(egui::Label::new(line));
 
-    if thread.has_attachment {
-        ui2.label(RichText::new(icons::PAPERCLIP).color(weak));
+    // 6. Right column: attachment paperclip + right-aligned date, or hover action bar.
+    if hovered {
+        let actions_w = 136.0;
+        let actions_rect = egui::Rect::from_min_max(
+            egui::pos2((right_edge - actions_w).max(x_text), rect.top() + 1.0),
+            egui::pos2(rect.right() - 6.0, rect.bottom() - 1.0),
+        );
+        // Solid hover fill underneath action icons so long snippets never bleed behind them.
+        let overlay_bg = if row.selected {
+            theme::row_selected_fill(dark)
+        } else {
+            theme::row_hover_fill(dark)
+        };
+        ui.painter().rect_filled(actions_rect, 0.0, overlay_bg);
+        let mut act_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(actions_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        act_ui.spacing_mut().item_spacing.x = 2.0;
+        let read_tip = if thread.unread {
+            "Mark as read"
+        } else {
+            "Mark as unread"
+        };
+        let read_icon = if thread.unread {
+            icons::ENVELOPE_SIMPLE_OPEN
+        } else {
+            icons::ENVELOPE_SIMPLE
+        };
+        if icon_button(&mut act_ui, read_icon, read_tip).clicked() {
+            outcome.action = Some(if thread.unread {
+                ThreadAction::MarkRead
+            } else {
+                ThreadAction::MarkUnread
+            });
+        }
+        if icon_button(&mut act_ui, icons::CLOCK, "Snooze").clicked() {
+            outcome.snooze = true;
+        }
+        if icon_button(&mut act_ui, icons::TRASH, "Move to Trash").clicked() {
+            outcome.action = Some(ThreadAction::Trash);
+        }
+        if icon_button(&mut act_ui, icons::ARCHIVE, "Archive").clicked() {
+            outcome.action = Some(ThreadAction::Archive);
+        }
+    } else {
+        if let Some(code) = otp_code {
+            let is_copied = copied_code == Some(code.as_str());
+            let chip_rect = egui::Rect::from_min_size(
+                egui::pos2(x_date - attach_w - otp_w, rect.center().y - 11.0),
+                Vec2::new(otp_w - 6.0, 22.0),
+            );
+            let chip_resp = ui
+                .interact(
+                    chip_rect,
+                    response.id.with("otp-chip"),
+                    Sense::click(),
+                )
+                .on_hover_text("Click to copy verification code (auto-clears in 45s)")
+                .on_hover_cursor(CursorIcon::PointingHand);
+            let bg = if chip_resp.hovered() {
+                theme::accent().gamma_multiply(0.30)
+            } else {
+                theme::pill_fill(dark)
+            };
+            ui.painter().rect_filled(chip_rect, 11.0, bg);
+            let label = if is_copied {
+                format!("{} Copied", icons::CHECK)
+            } else {
+                code.clone()
+            };
+            let galley = ui.painter().layout_no_wrap(
+                label,
+                FontId::new(12.0, theme::bold_family()),
+                theme::strong_text(dark),
+            );
+            let pos = egui::pos2(
+                chip_rect.center().x - galley.size().x / 2.0,
+                chip_rect.center().y - galley.size().y / 2.0,
+            );
+            ui.painter().galley(pos, galley, Color32::PLACEHOLDER);
+            if chip_resp.clicked() {
+                crate::services::notifications::copy_secret_with_ttl(
+                    code.clone(),
+                    crate::services::notifications::OTP_CLIPBOARD_TTL_SECS,
+                );
+                outcome.copied_code = Some(code);
+            }
+        }
+        if thread.has_attachment {
+            let clip_rect = egui::Rect::from_min_size(
+                egui::pos2(x_date - attach_w, rect.top()),
+                Vec2::new(attach_w, height),
+            );
+            let mut clip_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(clip_rect)
+                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+            );
+            clip_ui.style_mut().interaction.selectable_labels = false;
+            clip_ui.label(
+                RichText::new(icons::PAPERCLIP)
+                    .size(14.5)
+                    .color(theme::muted_text(dark)),
+            );
+        }
+        let date_rect = egui::Rect::from_min_max(
+            egui::pos2(x_date, rect.top()),
+            egui::pos2(right_edge, rect.bottom()),
+        );
+        let mut date_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(date_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        date_ui.style_mut().interaction.selectable_labels = false;
+        let date = thread.date_display(now);
+        let date_text = if thread.unread {
+            RichText::new(date)
+                .family(theme::bold_family())
+                .size(12.5)
+                .color(theme::strong_text(dark))
+        } else {
+            RichText::new(date)
+                .size(12.5)
+                .color(theme::muted_text(dark))
+        };
+        date_ui.label(date_text);
     }
 
-    ui2.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if hovered {
-            let read_tip = if thread.unread {
-                "Mark as read"
-            } else {
-                "Mark as unread"
-            };
-            let read_icon = if thread.unread {
-                icons::ENVELOPE_SIMPLE_OPEN
-            } else {
-                icons::ENVELOPE_SIMPLE
-            };
-            if icon_button(ui, read_icon, read_tip).clicked() {
-                outcome.action = Some(if thread.unread {
-                    ThreadAction::MarkRead
-                } else {
-                    ThreadAction::MarkUnread
-                });
-            }
-            if icon_button(ui, icons::CLOCK, "Snooze").clicked() {
-                outcome.snooze = true;
-            }
-            if icon_button(ui, icons::TRASH, "Move to Trash").clicked() {
-                outcome.action = Some(ThreadAction::Trash);
-            }
-            if icon_button(ui, icons::ARCHIVE, "Archive").clicked() {
-                outcome.action = Some(ThreadAction::Archive);
-            }
-        } else {
-            let date = thread.date_display(now);
-            ui.label(weight(date, thread.unread));
-        }
-    });
-
-    if response.clicked() && outcome.action.is_none() && !outcome.snooze {
+    if response.clicked() && outcome.action.is_none() && !outcome.snooze && outcome.copied_code.is_none() {
         outcome.clicked = true;
     }
     outcome

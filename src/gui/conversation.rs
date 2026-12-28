@@ -56,6 +56,7 @@ pub struct ConversationView {
     thread_labels: Vec<LabelId>,
     docs: HashMap<String, Option<Rc<Doc>>>,
     photos_requested: HashSet<String>,
+    copied_otp: Option<(String, std::time::Instant)>,
 }
 
 impl ConversationView {
@@ -68,6 +69,7 @@ impl ConversationView {
             thread_labels: Vec::new(),
             docs: HashMap::new(),
             photos_requested: HashSet::new(),
+            copied_otp: None,
         }
     }
 
@@ -125,32 +127,47 @@ impl ConversationView {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, avatars: &Avatars, images: &mut ImageCache) {
-        if self.back_visible || matches!(self.state, State::Ready { .. }) {
-            self.toolbar(ui);
-            ui.separator();
-        }
-        match &self.state {
-            State::Empty => {
-                placeholder(
-                    ui,
-                    icons::ENVELOPE_SIMPLE_OPEN,
-                    "Select a conversation to read it",
-                    "",
-                    |_| {},
+        let dark = ui.visuals().dark_mode;
+        theme::card_frame(dark).show(ui, |ui| {
+            ui.set_min_size(egui::Vec2::new(ui.available_width(), ui.available_height()));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if self.back_visible || matches!(self.state, State::Ready { .. }) {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(16, 8))
+                    .show(ui, |ui| self.toolbar(ui));
+                let (div_rect, _) = ui.allocate_exact_size(
+                    egui::Vec2::new(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().hline(
+                    div_rect.x_range(),
+                    div_rect.center().y,
+                    theme::hairline_stroke(dark),
                 );
             }
-            State::Loading => loading(ui, "Opening conversation…"),
-            State::Error(message) => {
-                placeholder(
-                    ui,
-                    icons::WARNING_OCTAGON,
-                    "Couldn't open this conversation",
-                    message,
-                    |_| {},
-                );
+            match &self.state {
+                State::Empty => {
+                    placeholder(
+                        ui,
+                        icons::ENVELOPE_SIMPLE_OPEN,
+                        "Select a conversation to read it",
+                        "",
+                        |_| {},
+                    );
+                }
+                State::Loading => loading(ui, "Opening conversation…"),
+                State::Error(message) => {
+                    placeholder(
+                        ui,
+                        icons::WARNING_OCTAGON,
+                        "Couldn't open this conversation",
+                        message,
+                        |_| {},
+                    );
+                }
+                State::Ready { .. } => self.messages(ui, avatars, images),
             }
-            State::Ready { .. } => self.messages(ui, avatars, images),
-        }
+        });
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
@@ -217,6 +234,50 @@ impl ConversationView {
                         .strong(),
                     );
                 });
+                let dark = ui.visuals().dark_mode;
+                if let Some((_, at)) = &self.copied_otp {
+                    if at.elapsed() > std::time::Duration::from_secs(2) {
+                        self.copied_otp = None;
+                    }
+                }
+                if let Some((_, latest_code)) =
+                    crate::models::otp::latest_code_in_conversation(&conversation.messages)
+                {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let is_copied = self
+                            .copied_otp
+                            .as_ref()
+                            .is_some_and(|(c, _)| c == &latest_code);
+                        let btn_text = if is_copied {
+                            format!("{}  Copied", icons::CHECK)
+                        } else {
+                            format!("Verification code   {latest_code}   Copy")
+                        };
+                        let pill = egui::Button::new(
+                            RichText::new(btn_text)
+                                .size(13.0)
+                                .family(theme::bold_family())
+                                .color(theme::strong_text(dark)),
+                        )
+                        .fill(theme::pill_fill(dark))
+                        .stroke(theme::hairline_stroke(dark))
+                        .corner_radius(14.0);
+                        if ui
+                            .add(pill)
+                            .on_hover_text("Click to copy latest code (auto-clears in 45s)")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            crate::services::notifications::copy_secret_with_ttl(
+                                latest_code.clone(),
+                                crate::services::notifications::OTP_CLIPBOARD_TTL_SECS,
+                            );
+                            self.copied_otp = Some((latest_code, std::time::Instant::now()));
+                        }
+                    });
+                }
                 ui.add_space(6.0);
                 for message in &conversation.messages {
                     self.card(ui, message, &me, avatars, images);
@@ -301,6 +362,38 @@ impl ConversationView {
                             .strftime("%a, %b %-d, %Y, %-I:%M %p")
                             .to_string();
                         ui.label(RichText::new(date).small().weak());
+                        if let Some(code) = crate::models::otp::extract_from_message(message) {
+                            let dark = ui.visuals().dark_mode;
+                            let is_copied = self
+                                .copied_otp
+                                .as_ref()
+                                .is_some_and(|(c, _)| c == &code);
+                            let label = if is_copied {
+                                format!("{} Copied", icons::CHECK)
+                            } else {
+                                code.clone()
+                            };
+                            let chip = egui::Button::new(
+                                RichText::new(label)
+                                    .size(12.0)
+                                    .family(theme::bold_family())
+                                    .color(theme::strong_text(dark)),
+                            )
+                            .fill(theme::pill_fill(dark))
+                            .corner_radius(10.0);
+                            if ui
+                                .add(chip)
+                                .on_hover_text("Copy code from this message (auto-clears in 45s)")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                crate::services::notifications::copy_secret_with_ttl(
+                                    code.clone(),
+                                    crate::services::notifications::OTP_CLIPBOARD_TTL_SECS,
+                                );
+                                self.copied_otp = Some((code, std::time::Instant::now()));
+                            }
+                        }
                     });
                 });
 
