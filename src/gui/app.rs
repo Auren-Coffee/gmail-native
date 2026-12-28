@@ -209,7 +209,7 @@ pub enum WindowInput {
     DensityChanged(Density),
     ColorSchemeChanged(ColorSchemePref),
     // authentication
-    SignInRequested,
+    SignInRequested(Option<String>),
     /// The start-up lookup of the OAuth client (environment / keyring / legacy file) ended.
     OAuthResolved(credential_store::Resolved),
     OAuthSaveRequested(OAuthClient),
@@ -454,7 +454,7 @@ impl Window {
 
     // ---- authentication ------------------------------------------------------------
 
-    fn start_sign_in(&mut self, sender: &Tx) {
+    fn start_sign_in(&mut self, sender: &Tx, login_hint: Option<String>) {
         let Some(oauth) = self.oauth.clone() else {
             self.signin.emit(SignInInput::SetState(SignInState::Setup {
                 can_cancel: false,
@@ -472,7 +472,7 @@ impl Window {
                 let input = input.clone();
                 move |url: &str| input.emit(WindowInput::OpenUrl(url.to_owned()))
             };
-            match session::sign_in(oauth, open).await {
+            match session::sign_in_with_hint(oauth, login_hint, open).await {
                 Ok(session) => input.emit(WindowInput::SessionReady(session)),
                 Err(error) => input.emit(WindowInput::SessionFailed {
                     message: error.user_message(),
@@ -1755,7 +1755,7 @@ impl Window {
             }
 
             // ---- authentication ----
-            WindowInput::SignInRequested => self.start_sign_in(&sender),
+            WindowInput::SignInRequested(login_hint) => self.start_sign_in(&sender, login_hint),
             WindowInput::OAuthResolved(resolved) => {
                 tracing::debug!(
                     source = ?resolved.source,

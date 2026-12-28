@@ -63,9 +63,19 @@ impl fmt::Debug for Session {
 /// Full interactive sign-in. `open_url` is handed the consent URL and must open it in
 /// the user's browser (the UI layer does that; this module stays GTK-free).
 pub async fn sign_in(oauth: OAuthClient, open_url: impl FnOnce(&str) + Send) -> Result<Session> {
+    sign_in_with_hint(oauth, None, open_url).await
+}
+
+/// Full interactive sign-in with an optional `login_hint` email address for Google's
+/// account picker.
+pub async fn sign_in_with_hint(
+    oauth: OAuthClient,
+    login_hint: Option<String>,
+    open_url: impl FnOnce(&str) + Send,
+) -> Result<Session> {
     let http = build_http_client()?;
 
-    let pending = PendingAuthorization::start(&oauth).await?;
+    let pending = PendingAuthorization::start_with_hint(&oauth, login_hint.as_deref()).await?;
     open_url(pending.url());
     let tokens = pending.complete(&http).await?;
 

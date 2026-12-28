@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-linux-x86_64-${{ github.ref }}
@@ -26,25 +26,66 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable as of 2026-11-29
+        with:
+          components: rustfmt, clippy
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: "true"
+
+      - name: Format and Clippy check + auto-fix (2 passes)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for pass in 1 2; do
+            echo "=== Pass ${pass}: cargo fmt ==="
+            if ! cargo fmt --all -- --check; then
+              echo "Formatting issues found — running cargo fmt --all"
+              cargo fmt --all
+            fi
+
+            echo "=== Pass ${pass}: cargo clippy ==="
+            if ! cargo clippy --all-targets --locked -- -D warnings; then
+              echo "Clippy warnings found — running cargo clippy --fix"
+              cargo clippy --fix --allow-dirty --allow-staged --all-targets --locked || true
+            fi
+          done
+
+      - name: Commit and push auto-fixes (source files only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only stage modified tracked files so target/, dist/, or untracked build files are never committed.
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -u
+            git commit -m "chore: auto-fix cargo fmt and clippy [skip ci]"
+            git push origin "HEAD:${{ github.ref_name }}"
+          else
+            echo "No fmt or clippy fixes needed."
+          fi
 
       - name: Build optimized release binary
         shell: bash
         run: |
-          set -o pipefail
-          mkdir -p logs
-          cargo build --release --locked 2>&1 | tee logs/build-linux-x86_64.log
+          set -euo pipefail
+          cargo build --release --locked
 
       - name: Assemble archive and checksum
         shell: bash
         run: |
           set -euo pipefail
           NAME="gmail-native-linux-x86_64"
+          rm -rf dist "${NAME}.tar.gz" "${NAME}.tar.gz.sha256"
           mkdir -p "dist/${NAME}"
           test -f "target/release/gmail-native"
           cp "target/release/gmail-native" "dist/${NAME}/"
@@ -65,12 +106,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
-
-      - name: Upload logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: logs-build-linux-x86_64
-          path: logs/
-          if-no-files-found: ignore
-          retention-days: 14

@@ -99,9 +99,44 @@ pub struct PendingAuthorization {
     oauth: OAuthClient,
 }
 
+fn build_auth_url(
+    oauth: &OAuthClient,
+    redirect_uri: &str,
+    scope: &str,
+    challenge: &str,
+    state: &str,
+    login_hint: Option<&str>,
+) -> Result<Url> {
+    let mut params = vec![
+        ("client_id", oauth.client_id.as_str()),
+        ("redirect_uri", redirect_uri),
+        ("response_type", "code"),
+        ("scope", scope),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+        ("state", state),
+        ("access_type", "offline"),
+        ("include_granted_scopes", "true"),
+        // Always let the user choose which Google account to sign in with
+        // instead of silently reusing the browser's active session.
+        ("prompt", "select_account consent"),
+    ];
+    if let Some(hint) = login_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(("login_hint", hint));
+    }
+    Url::parse_with_params(AUTH_ENDPOINT, params)
+        .map_err(|e| AppError::Auth(format!("could not build the authorization URL: {e}")))
+}
+
 impl PendingAuthorization {
     /// Binds the loopback listener and builds the consent URL.
     pub async fn start(oauth: &OAuthClient) -> Result<Self> {
+        Self::start_with_hint(oauth, None).await
+    }
+
+    /// Binds the loopback listener and builds the consent URL, optionally
+    /// pre-filling Google's account picker with `login_hint`.
+    pub async fn start_with_hint(oauth: &OAuthClient, login_hint: Option<&str>) -> Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
         let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
@@ -111,22 +146,7 @@ impl PendingAuthorization {
         let state = random_urlsafe(16);
         let scope = SCOPES.join(" ");
 
-        let url = Url::parse_with_params(
-            AUTH_ENDPOINT,
-            [
-                ("client_id", oauth.client_id.as_str()),
-                ("redirect_uri", redirect_uri.as_str()),
-                ("response_type", "code"),
-                ("scope", scope.as_str()),
-                ("code_challenge", challenge.as_str()),
-                ("code_challenge_method", "S256"),
-                ("state", state.as_str()),
-                ("access_type", "offline"),
-                ("include_granted_scopes", "true"),
-                ("prompt", "consent"),
-            ],
-        )
-        .map_err(|e| AppError::Auth(format!("could not build the authorization URL: {e}")))?;
+        let url = build_auth_url(oauth, &redirect_uri, &scope, &challenge, &state, login_hint)?;
 
         Ok(Self {
             url: url.into(),
@@ -393,5 +413,47 @@ mod tests {
         assert!(verifier
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    }
+
+    #[test]
+    fn auth_url_forces_account_selection_and_supports_login_hint() {
+        let oauth = OAuthClient {
+            client_id: "id.apps.googleusercontent.com".to_owned(),
+            client_secret: Some("secret".to_owned()),
+        };
+        let url_no_hint = build_auth_url(
+            &oauth,
+            "http://127.0.0.1:1234/callback",
+            GMAIL_MODIFY,
+            "chal",
+            "st",
+            Some("   "),
+        )
+        .unwrap();
+        let pairs: std::collections::HashMap<_, _> = url_no_hint.query_pairs().collect();
+        assert_eq!(
+            pairs.get("prompt").map(|v| v.as_ref()),
+            Some("select_account consent")
+        );
+        assert!(!pairs.contains_key("login_hint"));
+
+        let url_with_hint = build_auth_url(
+            &oauth,
+            "http://127.0.0.1:1234/callback",
+            GMAIL_MODIFY,
+            "chal",
+            "st",
+            Some("  other@gmail.com "),
+        )
+        .unwrap();
+        let pairs: std::collections::HashMap<_, _> = url_with_hint.query_pairs().collect();
+        assert_eq!(
+            pairs.get("prompt").map(|v| v.as_ref()),
+            Some("select_account consent")
+        );
+        assert_eq!(
+            pairs.get("login_hint").map(|v| v.as_ref()),
+            Some("other@gmail.com")
+        );
     }
 }

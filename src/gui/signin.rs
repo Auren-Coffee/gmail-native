@@ -46,6 +46,7 @@ pub struct SignIn {
     tx: Tx,
     state: SignInState,
     accounts: Vec<String>,
+    login_hint: String,
     client_id: String,
     client_secret: String,
     form_error: Option<String>,
@@ -57,6 +58,7 @@ impl SignIn {
             tx,
             state,
             accounts: Vec::new(),
+            login_hint: String::new(),
             client_id: String::new(),
             client_secret: String::new(),
             form_error: None,
@@ -191,20 +193,25 @@ impl SignIn {
 
     fn buttons(&mut self, ui: &mut Ui, label: &str, enabled: bool) {
         ui.add_space(12.0);
-        for email in self.accounts.clone() {
-            if ui.button(format!("Continue as {email}")).clicked() {
-                self.tx.emit(WindowInput::SwitchAccount(email));
-            }
-        }
-        ui.add_space(4.0);
+        let hint_edit = ui.add(
+            egui::TextEdit::singleline(&mut self.login_hint)
+                .hint_text("Email address (optional — leave blank to pick in browser)")
+                .desired_width(360.0),
+        );
+        let enter_pressed =
+            enabled && hint_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add_space(6.0);
         if ui
             .add_enabled(
                 enabled,
                 egui::Button::new(RichText::new(label).strong()).fill(theme::accent()),
             )
             .clicked()
+            || enter_pressed
         {
-            self.tx.emit(WindowInput::SignInRequested);
+            let trimmed = self.login_hint.trim();
+            let hint = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            self.tx.emit(WindowInput::SignInRequested(hint));
         }
         ui.add_space(4.0);
         if ui
@@ -218,6 +225,20 @@ impl SignIn {
             .clicked()
         {
             self.tx.emit(WindowInput::OAuthChangeRequested);
+        }
+        if !self.accounts.is_empty() {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("Or continue with a saved account:")
+                    .small()
+                    .weak(),
+            );
+            ui.add_space(2.0);
+            for email in self.accounts.clone() {
+                if ui.button(format!("Continue as {email}")).clicked() {
+                    self.tx.emit(WindowInput::SwitchAccount(email));
+                }
+            }
         }
     }
 }
