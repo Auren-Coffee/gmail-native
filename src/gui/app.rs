@@ -3165,7 +3165,11 @@ impl Window {
         let content_frame = theme::panel_frame(
             &style,
             egui::Margin {
-                left: if sidebar_visible { 6 } else { theme::PANEL_MARGIN },
+                left: if sidebar_visible {
+                    6
+                } else {
+                    theme::PANEL_MARGIN
+                },
                 right: theme::PANEL_MARGIN,
                 top: 12,
                 bottom: 14,

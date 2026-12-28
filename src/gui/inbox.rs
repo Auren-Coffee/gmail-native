@@ -597,10 +597,8 @@ impl Inbox {
                             ui.add(egui::Spinner::new().size(14.0));
                         }
                         if let Some(code) = latest_otp {
-                            let is_copied = self
-                                .copied_otp
-                                .as_ref()
-                                .is_some_and(|(c, _)| c == &code);
+                            let is_copied =
+                                self.copied_otp.as_ref().is_some_and(|(c, _)| c == &code);
                             let label = if is_copied {
                                 format!("{}  Copied", icons::CHECK)
                             } else {
@@ -752,7 +750,9 @@ impl Inbox {
                 }
                 let row = &mut self.rows[index];
                 let copied_ref = self.copied_otp.as_ref().map(|(c, _)| c.as_str());
-                let outcome = draw_row(ui, row, is_cursor, row_height, &self.now, avatars, dark, copied_ref);
+                let outcome = draw_row(
+                    ui, row, is_cursor, row_height, &self.now, avatars, dark, copied_ref,
+                );
                 if outcome.clicked {
                     new_cursor = Some(index);
                     open = Some(row.thread.id.clone());
@@ -931,11 +931,8 @@ fn draw_row(
     }
 
     // Delicate bottom hairline divider between rows.
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        theme::hairline_stroke(dark),
-    );
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), theme::hairline_stroke(dark));
 
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -968,14 +965,16 @@ fn draw_row(
     let right_edge = rect.right() - right_pad;
     let x_date = right_edge - date_w;
     let otp_code = crate::models::otp::extract_from_thread(&thread.subject, &thread.snippet);
-    let otp_w = if otp_code.is_some() && !hovered { 78.0 } else { 0.0 };
+    let otp_w = if otp_code.is_some() && !hovered {
+        78.0
+    } else {
+        0.0
+    };
     let text_right = (x_date - attach_w - otp_w - 8.0).max(x_text + 40.0);
 
     // 1. Checkbox column.
-    let check_rect = egui::Rect::from_min_size(
-        egui::pos2(x_check, rect.top()),
-        Vec2::new(check_w, height),
-    );
+    let check_rect =
+        egui::Rect::from_min_size(egui::pos2(x_check, rect.top()), Vec2::new(check_w, height));
     let mut check_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(check_rect)
@@ -987,10 +986,8 @@ fn draw_row(
     }
 
     // 2. Star column.
-    let star_rect = egui::Rect::from_min_size(
-        egui::pos2(x_star, rect.top()),
-        Vec2::new(star_w, height),
-    );
+    let star_rect =
+        egui::Rect::from_min_size(egui::pos2(x_star, rect.top()), Vec2::new(star_w, height));
     let mut star_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(star_rect)
@@ -999,7 +996,12 @@ fn draw_row(
     let star = if thread.starred {
         icon_toggle(&mut star_ui, icons::filled_star(), true, "Starred")
     } else {
-        icon_toggle(&mut star_ui, RichText::new(icons::STAR), false, "Not starred")
+        icon_toggle(
+            &mut star_ui,
+            RichText::new(icons::STAR),
+            false,
+            "Not starred",
+        )
     };
     if star.clicked() {
         outcome.action = Some(if thread.starred {
@@ -1164,11 +1166,7 @@ fn draw_row(
                 Vec2::new(otp_w - 6.0, 22.0),
             );
             let chip_resp = ui
-                .interact(
-                    chip_rect,
-                    response.id.with("otp-chip"),
-                    Sense::click(),
-                )
+                .interact(chip_rect, response.id.with("otp-chip"), Sense::click())
                 .on_hover_text("Click to copy verification code (auto-clears in 45s)")
                 .on_hover_cursor(CursorIcon::PointingHand);
             let bg = if chip_resp.hovered() {
@@ -1241,7 +1239,11 @@ fn draw_row(
         date_ui.label(date_text);
     }
 
-    if response.clicked() && outcome.action.is_none() && !outcome.snooze && outcome.copied_code.is_none() {
+    if response.clicked()
+        && outcome.action.is_none()
+        && !outcome.snooze
+        && outcome.copied_code.is_none()
+    {
         outcome.clicked = true;
     }
     outcome

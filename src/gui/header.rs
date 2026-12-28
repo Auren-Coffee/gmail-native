@@ -84,9 +84,9 @@ impl Header {
                             .size(16.0)
                             .color(theme::muted_text(dark)),
                     );
-                    let input_width =
-                        (ui.available_width() - if self.search.is_empty() { 0.0 } else { 26.0 })
-                            .max(60.0);
+                    let input_width = (ui.available_width()
+                        - if self.search.is_empty() { 0.0 } else { 26.0 })
+                    .max(60.0);
                     let search = ui.add(
                         egui::TextEdit::singleline(&mut self.search)
                             .frame(egui::Frame::NONE)
