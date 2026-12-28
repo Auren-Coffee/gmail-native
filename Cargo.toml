@@ -25,14 +25,12 @@ path = "src/main.rs"
 # UI: egui through eframe, OpenGL (glow) backend only. No GTK, no libadwaita, no GNOME
 # services; the same code runs on Linux (X11/Wayland), Windows and macOS.
 #   default_fonts: egui's small built-in fonts (we add one icon font on top).
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
 egui = { version = "0.38", default-features = false }
 egui-phosphor = { version = "0.15", default-features = false, features = ["subset"] }
-# Already pulled in transitively by eframe/egui-winit for Ctrl+V handling. Declared
-# directly too so the one-time OAuth client setup form (`gui::signin`) can offer an
-# explicit "Paste" button: a fallback for Wayland compositors (reported on Hyprland)
-# where egui's own built-in paste can silently see an empty clipboard. "wayland-data-control"
-# is the same protocol `wl-copy`/`wl-paste` use.
+# Also declared directly so the one-time OAuth client setup form (`gui::signin`) can offer
+# an explicit "Paste" button and OTP notifications can copy codes with auto-clear TTL.
+# "wayland-data-control" is the same protocol `wl-copy`/`wl-paste` use on wlroots/Hyprland.
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 # Async + HTTP (Gmail REST API only, TLS via rustls, HTTPS enforced in code). The runtime is a

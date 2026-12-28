@@ -212,7 +212,13 @@ mod tests {
             parse_pending_open("second@example.com\n18f123"),
             (Some("second@example.com".to_owned()), "18f123".to_owned())
         );
-        assert_eq!(parse_pending_open("18f123"), (None, "18f123".to_owned()));
-        assert_eq!(parse_pending_open("\n18f123"), (None, "18f123".to_owned()));
+        assert_eq!(
+            parse_pending_open("18f123"),
+            (None, "18f123".to_owned())
+        );
+        assert_eq!(
+            parse_pending_open("\n18f123"),
+            (None, "18f123".to_owned())
+        );
     }
 }

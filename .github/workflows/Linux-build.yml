@@ -40,6 +40,14 @@ jobs:
         with:
           save-if: "true"
 
+      - name: Sync Cargo.lock with Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Sync Cargo.lock when Cargo.toml dependencies/features change (such as eframe's
+          # `clipboard` feature pulling in smithay-clipboard on Wayland) so --locked works.
+          cargo update --workspace
+
       - name: Format and Clippy check + auto-fix (2 passes)
         shell: bash
         run: |

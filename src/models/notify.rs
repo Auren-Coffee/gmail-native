@@ -407,17 +407,14 @@ mod tests {
     fn notices_for_account_isolates_keys_and_respects_hidden_mode() {
         let t = thread("a", "Ann", "Hi", true, true);
         let one = [&t];
-        let work =
-            &notices_for_account(&one, "work.box@example.com", NotifyContent::Full, 3, true)[0];
-        let home =
-            &notices_for_account(&one, "home.box@example.com", NotifyContent::Full, 3, true)[0];
+        let work = &notices_for_account(&one, "work.box@example.com", NotifyContent::Full, 3, true)[0];
+        let home = &notices_for_account(&one, "home.box@example.com", NotifyContent::Full, 3, true)[0];
         assert_ne!(work.key, home.key);
         assert_eq!(work.account.as_deref(), Some("work.box@example.com"));
         assert_eq!(work.title, "Ann · Work Box");
         assert!(!work.title.contains('@'));
 
-        let hidden =
-            &notices_for_account(&one, "work.box@example.com", NotifyContent::Hidden, 3, true)[0];
+        let hidden = &notices_for_account(&one, "work.box@example.com", NotifyContent::Hidden, 3, true)[0];
         assert_eq!(hidden.title, "New message");
         assert_eq!(hidden.body, "");
         assert_eq!(hidden.account.as_deref(), Some("work.box@example.com"));
