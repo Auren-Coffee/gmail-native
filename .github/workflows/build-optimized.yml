@@ -1,16 +1,10 @@
 name: Build and Test
 
 # Formats and lints (committing rustfmt/Clippy fixes), tests and builds on Linux, Windows and macOS, and
-# publishes release archives (with SHA-256 sums) when a `v*` tag is pushed. Only the `format`
+# publishes release archives (with SHA-256 sums) when a `v*` tag is run manually. Only the `format`
 # job (branches) and the `release` job (tags) have write access.
 
 on:
-  push:
-    branches:
-      - "**"
-    tags:
-      - "v*"
-  pull_request:
   workflow_dispatch:
 
 permissions:
