@@ -85,8 +85,8 @@ impl Sidebar {
                 }
                 if !self.snapshot.user.is_empty() {
                     ui.add_space(10.0);
-                    let (div_rect, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                    let (div_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
                     ui.painter().hline(
                         (div_rect.left() + 8.0)..=(div_rect.right() - 8.0),
                         div_rect.center().y,
@@ -144,7 +144,8 @@ impl Sidebar {
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
         let response = response.on_hover_cursor(CursorIcon::PointingHand);
         if active {
-            ui.painter().rect_filled(rect, 18.0, theme::pill_fill(dark));
+            ui.painter()
+                .rect_filled(rect, 18.0, theme::pill_fill(dark));
         } else if response.hovered() {
             ui.painter()
                 .rect_filled(rect, 18.0, theme::row_hover_fill(dark));

@@ -364,8 +364,10 @@ impl ConversationView {
                         ui.label(RichText::new(date).small().weak());
                         if let Some(code) = crate::models::otp::extract_from_message(message) {
                             let dark = ui.visuals().dark_mode;
-                            let is_copied =
-                                self.copied_otp.as_ref().is_some_and(|(c, _)| c == &code);
+                            let is_copied = self
+                                .copied_otp
+                                .as_ref()
+                                .is_some_and(|(c, _)| c == &code);
                             let label = if is_copied {
                                 format!("{} Copied", icons::CHECK)
                             } else {

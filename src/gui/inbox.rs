@@ -57,6 +57,8 @@ pub enum InboxInput {
 pub enum InboxCommand {
     Next,
     Previous,
+    SelectNext,
+    SelectPrevious,
     Open,
     ToggleSelect,
     ToggleStar,
@@ -341,6 +343,32 @@ impl Inbox {
                     self.move_cursor(p);
                 }
             }
+            InboxCommand::SelectNext => {
+                if len > 0 {
+                    let cur = match self.cursor {
+                        Some(c) => {
+                            self.rows[c].selected = true;
+                            (c + 1).min(len - 1)
+                        }
+                        None => 0,
+                    };
+                    self.rows[cur].selected = true;
+                    self.move_cursor(cur);
+                }
+            }
+            InboxCommand::SelectPrevious => {
+                if len > 0 {
+                    let cur = match self.cursor {
+                        Some(c) => {
+                            self.rows[c].selected = true;
+                            c.saturating_sub(1)
+                        }
+                        None => 0,
+                    };
+                    self.rows[cur].selected = true;
+                    self.move_cursor(cur);
+                }
+            }
             InboxCommand::Open => {
                 if let Some(id) = self.cursor_id() {
                     self.out(WindowInput::OpenThread(id));
@@ -597,8 +625,10 @@ impl Inbox {
                             ui.add(egui::Spinner::new().size(14.0));
                         }
                         if let Some(code) = latest_otp {
-                            let is_copied =
-                                self.copied_otp.as_ref().is_some_and(|(c, _)| c == &code);
+                            let is_copied = self
+                                .copied_otp
+                                .as_ref()
+                                .is_some_and(|(c, _)| c == &code);
                             let label = if is_copied {
                                 format!("{}  Copied", icons::CHECK)
                             } else {
@@ -750,9 +780,7 @@ impl Inbox {
                 }
                 let row = &mut self.rows[index];
                 let copied_ref = self.copied_otp.as_ref().map(|(c, _)| c.as_str());
-                let outcome = draw_row(
-                    ui, row, is_cursor, row_height, &self.now, avatars, dark, copied_ref,
-                );
+                let outcome = draw_row(ui, row, is_cursor, row_height, &self.now, avatars, dark, copied_ref);
                 if outcome.clicked {
                     new_cursor = Some(index);
                     open = Some(row.thread.id.clone());
@@ -931,8 +959,11 @@ fn draw_row(
     }
 
     // Delicate bottom hairline divider between rows.
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom(), theme::hairline_stroke(dark));
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom(),
+        theme::hairline_stroke(dark),
+    );
 
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -965,16 +996,25 @@ fn draw_row(
     let right_edge = rect.right() - right_pad;
     let x_date = right_edge - date_w;
     let otp_code = crate::models::otp::extract_from_thread(&thread.subject, &thread.snippet);
-    let otp_w = if otp_code.is_some() && !hovered {
-        78.0
+    let actions_w = 140.0;
+    let otp_w = if otp_code.is_some() { 82.0 } else { 0.0 };
+    // Reserve the full hover-action width on OTP rows so the code chip stays completely
+    // stationary when moving the pointer onto it (never vanishing or jumping on hover).
+    let right_slot_w = if hovered || otp_code.is_some() {
+        actions_w
     } else {
-        0.0
+        date_w
     };
-    let text_right = (x_date - attach_w - otp_w - 8.0).max(x_text + 40.0);
+    let x_right_slot = right_edge - right_slot_w;
+    let x_otp = x_right_slot - if otp_code.is_some() { otp_w + 8.0 } else { 0.0 };
+    let attach_slot_w = if thread.has_attachment { attach_w } else { 0.0 };
+    let text_right = (x_otp - attach_slot_w - 10.0).max(x_text + 40.0);
 
     // 1. Checkbox column.
-    let check_rect =
-        egui::Rect::from_min_size(egui::pos2(x_check, rect.top()), Vec2::new(check_w, height));
+    let check_rect = egui::Rect::from_min_size(
+        egui::pos2(x_check, rect.top()),
+        Vec2::new(check_w, height),
+    );
     let mut check_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(check_rect)
@@ -986,8 +1026,10 @@ fn draw_row(
     }
 
     // 2. Star column.
-    let star_rect =
-        egui::Rect::from_min_size(egui::pos2(x_star, rect.top()), Vec2::new(star_w, height));
+    let star_rect = egui::Rect::from_min_size(
+        egui::pos2(x_star, rect.top()),
+        Vec2::new(star_w, height),
+    );
     let mut star_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(star_rect)
@@ -996,12 +1038,7 @@ fn draw_row(
     let star = if thread.starred {
         icon_toggle(&mut star_ui, icons::filled_star(), true, "Starred")
     } else {
-        icon_toggle(
-            &mut star_ui,
-            RichText::new(icons::STAR),
-            false,
-            "Not starred",
-        )
+        icon_toggle(&mut star_ui, RichText::new(icons::STAR), false, "Not starred")
     };
     if star.clicked() {
         outcome.action = Some(if thread.starred {
@@ -1035,7 +1072,7 @@ fn draw_row(
         diameter,
     );
 
-    // 4. Sender column — strictly LEFT-aligned inside its fixed rect.
+    // 4. Sender column — strictly LEFT-aligned and hard-clipped inside its fixed rect.
     let sender_rect = egui::Rect::from_min_size(
         egui::pos2(x_sender, rect.top()),
         Vec2::new(sender_w, height),
@@ -1045,6 +1082,7 @@ fn draw_row(
             .max_rect(sender_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    sender_ui.set_clip_rect(sender_rect.intersect(ui.clip_rect()));
     sender_ui.style_mut().interaction.selectable_labels = false;
     let sender_text = if thread.unread {
         RichText::new(thread.participants_display())
@@ -1058,9 +1096,8 @@ fn draw_row(
     };
     sender_ui.add(egui::Label::new(sender_text).truncate());
 
-    // 5. Subject + snippet column — strictly LEFT-aligned inside its flexible rect.
-    //    (Using `Layout::left_to_right(Align::Center)` instead of `add_sized` ensures short
-    //    subjects never drift toward the horizontal center of the row.)
+    // 5. Subject + snippet column — strictly LEFT-aligned, truncated, AND hard-clipped so
+    //    not a single pixel can ever overflow onto the OTP chip, date, or hover actions.
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(x_text, rect.top()),
         egui::pos2(text_right, rect.bottom()),
@@ -1070,6 +1107,7 @@ fn draw_row(
             .max_rect(text_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
     text_ui.style_mut().interaction.selectable_labels = false;
     let mut line = egui::text::LayoutJob::default();
     let subject_font = if thread.unread {
@@ -1110,27 +1148,82 @@ fn draw_row(
     line.wrap.max_width = text_rect.width().max(40.0);
     line.wrap.max_rows = 1;
     line.wrap.break_anywhere = true;
-    text_ui.add(egui::Label::new(line));
+    line.wrap.overflow_character = Some('…');
+    text_ui.add(egui::Label::new(line).truncate());
 
-    // 6. Right column: attachment paperclip + right-aligned date, or hover action bar.
-    if hovered {
-        let actions_w = 136.0;
-        let actions_rect = egui::Rect::from_min_max(
-            egui::pos2((right_edge - actions_w).max(x_text), rect.top() + 1.0),
-            egui::pos2(rect.right() - 6.0, rect.bottom() - 1.0),
+    // 6. Optional attachment paperclip (always strictly left of the OTP chip).
+    if thread.has_attachment && !hovered {
+        let clip_rect = egui::Rect::from_min_size(
+            egui::pos2(x_otp - attach_w - 4.0, rect.top()),
+            Vec2::new(attach_w, height),
         );
-        // Solid hover fill underneath action icons so long snippets never bleed behind them.
-        let overlay_bg = if row.selected {
-            theme::row_selected_fill(dark)
+        let mut clip_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(clip_rect)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+        );
+        clip_ui.style_mut().interaction.selectable_labels = false;
+        clip_ui.label(
+            RichText::new(icons::PAPERCLIP)
+                .size(14.5)
+                .color(theme::muted_text(dark)),
+        );
+    }
+
+    // 7. Standalone verification-code pill — ALWAYS visible (both at rest AND on hover) at
+    //    its own fixed column so hovering a row never hides or moves the code you want to copy.
+    if let Some(code) = otp_code.filter(|_| x_otp >= x_text + 24.0) {
+        let is_copied = copied_code == Some(code.as_str());
+        let chip_rect = egui::Rect::from_min_size(
+            egui::pos2(x_otp, rect.center().y - 12.0),
+            Vec2::new(otp_w, 24.0),
+        );
+        let chip_resp = ui
+            .interact(chip_rect, response.id.with("otp-chip"), Sense::click())
+            .on_hover_text("Click to copy verification code (auto-clears in 45s)")
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let bg = if chip_resp.hovered() {
+            theme::accent().gamma_multiply(0.32)
         } else {
-            theme::row_hover_fill(dark)
+            theme::pill_fill(dark)
         };
-        ui.painter().rect_filled(actions_rect, 0.0, overlay_bg);
+        ui.painter().rect_filled(chip_rect, 12.0, bg);
+        let label = if is_copied {
+            format!("{} Copied", icons::CHECK)
+        } else {
+            code.clone()
+        };
+        let galley = ui.painter().layout_no_wrap(
+            label,
+            FontId::new(12.0, theme::bold_family()),
+            theme::strong_text(dark),
+        );
+        let pos = egui::pos2(
+            chip_rect.center().x - galley.size().x / 2.0,
+            chip_rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(pos, galley, Color32::PLACEHOLDER);
+        if chip_resp.clicked() {
+            crate::services::notifications::copy_secret_with_ttl(
+                code.clone(),
+                crate::services::notifications::OTP_CLIPBOARD_TTL_SECS,
+            );
+            outcome.copied_code = Some(code);
+        }
+    }
+
+    // 8. Rightmost slot: date at rest, action buttons on hover (strictly inside [x_right_slot, right_edge]).
+    if hovered {
+        let actions_rect = egui::Rect::from_min_max(
+            egui::pos2(x_right_slot, rect.top() + 1.0),
+            egui::pos2(right_edge, rect.bottom() - 1.0),
+        );
         let mut act_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(actions_rect)
                 .layout(Layout::right_to_left(Align::Center)),
         );
+        act_ui.set_clip_rect(actions_rect.intersect(ui.clip_rect()));
         act_ui.spacing_mut().item_spacing.x = 2.0;
         let read_tip = if thread.unread {
             "Mark as read"
@@ -1159,64 +1252,8 @@ fn draw_row(
             outcome.action = Some(ThreadAction::Archive);
         }
     } else {
-        if let Some(code) = otp_code {
-            let is_copied = copied_code == Some(code.as_str());
-            let chip_rect = egui::Rect::from_min_size(
-                egui::pos2(x_date - attach_w - otp_w, rect.center().y - 11.0),
-                Vec2::new(otp_w - 6.0, 22.0),
-            );
-            let chip_resp = ui
-                .interact(chip_rect, response.id.with("otp-chip"), Sense::click())
-                .on_hover_text("Click to copy verification code (auto-clears in 45s)")
-                .on_hover_cursor(CursorIcon::PointingHand);
-            let bg = if chip_resp.hovered() {
-                theme::accent().gamma_multiply(0.30)
-            } else {
-                theme::pill_fill(dark)
-            };
-            ui.painter().rect_filled(chip_rect, 11.0, bg);
-            let label = if is_copied {
-                format!("{} Copied", icons::CHECK)
-            } else {
-                code.clone()
-            };
-            let galley = ui.painter().layout_no_wrap(
-                label,
-                FontId::new(12.0, theme::bold_family()),
-                theme::strong_text(dark),
-            );
-            let pos = egui::pos2(
-                chip_rect.center().x - galley.size().x / 2.0,
-                chip_rect.center().y - galley.size().y / 2.0,
-            );
-            ui.painter().galley(pos, galley, Color32::PLACEHOLDER);
-            if chip_resp.clicked() {
-                crate::services::notifications::copy_secret_with_ttl(
-                    code.clone(),
-                    crate::services::notifications::OTP_CLIPBOARD_TTL_SECS,
-                );
-                outcome.copied_code = Some(code);
-            }
-        }
-        if thread.has_attachment {
-            let clip_rect = egui::Rect::from_min_size(
-                egui::pos2(x_date - attach_w, rect.top()),
-                Vec2::new(attach_w, height),
-            );
-            let mut clip_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(clip_rect)
-                    .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-            );
-            clip_ui.style_mut().interaction.selectable_labels = false;
-            clip_ui.label(
-                RichText::new(icons::PAPERCLIP)
-                    .size(14.5)
-                    .color(theme::muted_text(dark)),
-            );
-        }
         let date_rect = egui::Rect::from_min_max(
-            egui::pos2(x_date, rect.top()),
+            egui::pos2(x_right_slot, rect.top()),
             egui::pos2(right_edge, rect.bottom()),
         );
         let mut date_ui = ui.new_child(
@@ -1224,6 +1261,7 @@ fn draw_row(
                 .max_rect(date_rect)
                 .layout(Layout::right_to_left(Align::Center)),
         );
+        date_ui.set_clip_rect(date_rect.intersect(ui.clip_rect()));
         date_ui.style_mut().interaction.selectable_labels = false;
         let date = thread.date_display(now);
         let date_text = if thread.unread {
@@ -1239,11 +1277,7 @@ fn draw_row(
         date_ui.label(date_text);
     }
 
-    if response.clicked()
-        && outcome.action.is_none()
-        && !outcome.snooze
-        && outcome.copied_code.is_none()
-    {
+    if response.clicked() && outcome.action.is_none() && !outcome.snooze && outcome.copied_code.is_none() {
         outcome.clicked = true;
     }
     outcome

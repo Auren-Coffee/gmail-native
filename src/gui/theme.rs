@@ -165,8 +165,7 @@ fn apply_palette(style: &mut egui::Style, colors: &palette::Palette, dark: bool)
     } else {
         Color32::from_rgb(0xf0, 0xeb, 0xeb)
     };
-    style.visuals.widgets.hovered.bg_stroke =
-        Stroke::new(1.0, colors.accent.color().gamma_multiply(0.55));
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, colors.accent.color().gamma_multiply(0.55));
     style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, strong);
 
     style.visuals.widgets.active.bg_fill = pill_fill(dark);
@@ -469,34 +468,16 @@ pub fn paint_boundary_pattern(painter: &egui::Painter, rect: egui::Rect, dark: b
     } else {
         (0xb5, 0x8d, 0x8e)
     };
-    let line_soft = Color32::from_rgba_unmultiplied(
-        base_rgb.0,
-        base_rgb.1,
-        base_rgb.2,
-        if dark { 24 } else { 32 },
-    );
-    let line_faint = Color32::from_rgba_unmultiplied(
-        base_rgb.0,
-        base_rgb.1,
-        base_rgb.2,
-        if dark { 14 } else { 18 },
-    );
-    let dot_col = Color32::from_rgba_unmultiplied(
-        base_rgb.0,
-        base_rgb.1,
-        base_rgb.2,
-        if dark { 42 } else { 54 },
-    );
+    let line_soft = Color32::from_rgba_unmultiplied(base_rgb.0, base_rgb.1, base_rgb.2, if dark { 24 } else { 32 });
+    let line_faint = Color32::from_rgba_unmultiplied(base_rgb.0, base_rgb.1, base_rgb.2, if dark { 14 } else { 18 });
+    let dot_col = Color32::from_rgba_unmultiplied(base_rgb.0, base_rgb.1, base_rgb.2, if dark { 42 } else { 54 });
 
     // 1. Golden-ratio concentric compass arcs anchored near top-right & bottom-left corners.
     const PHI: f32 = 1.618_034;
     let tr = egui::pos2(rect.right() - 28.0, rect.top() + 18.0);
     let bl = egui::pos2(rect.left() + 24.0, rect.bottom() - 20.0);
     for (i, radius) in [84.0_f32, 84.0 * PHI, 84.0 * PHI * PHI].iter().enumerate() {
-        let stroke = Stroke::new(
-            if i == 0 { 1.0 } else { 0.85 },
-            if i == 0 { line_soft } else { line_faint },
-        );
+        let stroke = Stroke::new(if i == 0 { 1.0 } else { 0.85 }, if i == 0 { line_soft } else { line_faint });
         painter.circle_stroke(tr, *radius, stroke);
         painter.circle_stroke(bl, *radius * 0.85, stroke);
     }
@@ -541,24 +522,8 @@ pub fn paint_boundary_pattern(painter: &egui::Painter, rect: egui::Rect, dark: b
             }
         }
     };
-    draw_dot_grid(
-        egui::pos2(
-            (rect.center().x + 120.0).min(rect.right() - 260.0),
-            rect.top() + 18.0,
-        ),
-        5,
-        3,
-        14.0,
-    );
-    draw_dot_grid(
-        egui::pos2(
-            rect.left() + 30.0,
-            (rect.bottom() - 150.0).max(rect.top() + 260.0),
-        ),
-        5,
-        3,
-        14.0,
-    );
+    draw_dot_grid(egui::pos2((rect.center().x + 120.0).min(rect.right() - 260.0), rect.top() + 18.0), 5, 3, 14.0);
+    draw_dot_grid(egui::pos2(rect.left() + 30.0, (rect.bottom() - 150.0).max(rect.top() + 260.0)), 5, 3, 14.0);
 
     // 4. Tiny geometric crosshair ticks at the top-right and bottom-left golden-section marks.
     let draw_cross = |center: egui::Pos2, half: f32| {
