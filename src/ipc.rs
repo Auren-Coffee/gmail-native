@@ -95,16 +95,38 @@ pub fn hold_notifier_lock() -> Option<HeldLock> {
 /// Records that `thread_id` should be opened the next time the window starts. An empty id
 /// just means "show the window".
 pub fn write_pending_open(thread_id: &str) {
+    write_pending_open_for(None, thread_id);
+}
+
+/// Records the target `account` (if known) and `thread_id` to open the next time the
+/// window starts. Formatted as `<account>\n<thread_id>` when an account is present so the
+/// GUI switches to the right mailbox before opening the conversation.
+pub fn write_pending_open_for(account: Option<&str>, thread_id: &str) {
     let Ok(dir) = ensure_runtime_dir() else {
         return;
     };
-    if let Err(error) = crate::store::write_private(&dir.join(PENDING_OPEN_FILE), thread_id) {
+    let payload = match account.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(email) => format!("{email}\n{thread_id}"),
+        None => thread_id.to_owned(),
+    };
+    if let Err(error) = crate::store::write_private(&dir.join(PENDING_OPEN_FILE), &payload) {
         tracing::warn!(%error, "could not record the clicked conversation");
     }
 }
 
-/// Reads and removes the pending conversation id, if any.
-pub fn take_pending_open() -> Option<String> {
+fn parse_pending_open(text: &str) -> (Option<String>, String) {
+    if let Some((account, thread)) = text.split_once('\n') {
+        let account = Some(account.trim())
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned);
+        (account, thread.trim().to_owned())
+    } else {
+        (None, text.trim().to_owned())
+    }
+}
+
+/// Reads and removes the pending `(account, thread_id)` target, if any.
+pub fn take_pending_open_target() -> Option<(Option<String>, String)> {
     let dir = runtime_dir();
     // Claim the file with an atomic rename first, so only one process can consume it.
     let claimed = dir.join(format!("{PENDING_OPEN_FILE}.{}", std::process::id()));
@@ -112,7 +134,12 @@ pub fn take_pending_open() -> Option<String> {
     let text = fs::read_to_string(&claimed);
     let _ = fs::remove_file(&claimed);
     let text = text.ok()?;
-    Some(text.trim().to_owned())
+    Some(parse_pending_open(&text))
+}
+
+/// Reads and removes the pending conversation id, if any.
+pub fn take_pending_open() -> Option<String> {
+    take_pending_open_target().map(|(_, thread)| thread)
 }
 
 // ---- starting the other half ---------------------------------------------------------------
@@ -177,5 +204,21 @@ mod tests {
         drop(held);
         assert!(!is_held(&name));
         let _ = fs::remove_file(runtime_dir().join(&name));
+    }
+
+    #[test]
+    fn parse_pending_open_handles_account_and_legacy_formats() {
+        assert_eq!(
+            parse_pending_open("second@example.com\n18f123"),
+            (Some("second@example.com".to_owned()), "18f123".to_owned())
+        );
+        assert_eq!(
+            parse_pending_open("18f123"),
+            (None, "18f123".to_owned())
+        );
+        assert_eq!(
+            parse_pending_open("\n18f123"),
+            (None, "18f123".to_owned())
+        );
     }
 }

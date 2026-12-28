@@ -361,6 +361,27 @@ impl Config {
         self.accounts.retain(|a| !a.eq_ignore_ascii_case(email));
     }
 
+    /// All known signed-in account addresses, deduplicated case-insensitively.
+    /// Includes [`Self::account`] even if a legacy config left [`Self::accounts`] empty.
+    pub fn all_accounts(&self) -> Vec<String> {
+        let mut all: Vec<String> = Vec::new();
+        if let Some(active) = &self.account {
+            let active = active.trim();
+            if !active.is_empty() {
+                all.push(active.to_owned());
+            }
+        }
+        for email in &self.accounts {
+            let email = email.trim();
+            if !email.is_empty()
+                && !all.iter().any(|existing| existing.eq_ignore_ascii_case(email))
+            {
+                all.push(email.to_owned());
+            }
+        }
+        all
+    }
+
     pub fn path() -> PathBuf {
         crate::platform::config_dir().join("config.toml")
     }
@@ -572,5 +593,30 @@ mod tests {
             fast.background_poll_interval(),
             std::time::Duration::from_secs(2)
         );
+    }
+
+    #[test]
+    fn all_accounts_includes_active_and_deduplicates_case_insensitively() {
+        let config = Config {
+            account: Some("Alice@Example.com".to_owned()),
+            accounts: vec![
+                "alice@example.com".to_owned(),
+                "bob@example.com".to_owned(),
+                " ".to_owned(),
+                "BOB@EXAMPLE.COM".to_owned(),
+            ],
+            ..Config::default()
+        };
+        assert_eq!(
+            config.all_accounts(),
+            vec!["Alice@Example.com", "bob@example.com"]
+        );
+
+        let legacy = Config {
+            account: Some("solo@example.com".to_owned()),
+            accounts: Vec::new(),
+            ..Config::default()
+        };
+        assert_eq!(legacy.all_accounts(), vec!["solo@example.com"]);
     }
 }

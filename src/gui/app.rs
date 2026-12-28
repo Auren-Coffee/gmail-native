@@ -19,7 +19,9 @@ use crate::db::cache;
 use crate::errors::AppError;
 use crate::gmail::auth::OAuthClient;
 use crate::gmail::bodies::{parse_draft, MAX_PREVIEW_BYTES};
+use crate::gmail::client::{build_http_client, GmailClient};
 use crate::gmail::credential_store;
+use crate::gmail::token_store;
 use crate::gmail::labels;
 use crate::gmail::mime::new_message_id;
 use crate::gmail::send::{Confirmation, SendResult};
@@ -192,14 +194,21 @@ pub struct Window {
     waking: bool,
     snooze_timer: Option<tokio::task::JoinHandle<()>>,
     last_undo: Option<UndoKind>,
-    /// Conversations already announced; `None` until the first check (the baseline).
-    notify_known: Option<HashSet<String>>,
-    /// Shared with the key handler, which only acts while a mailbox is on screen.
-    /// Shared with the close handler: on close, hand off to `gmail-native --background`
-    /// (see `crate::ipc`) and fully quit, instead of just staying resident and hidden.
-    /// Set from `crate::ipc::take_pending_open` at start-up when the window is not
-    /// ready yet (`self.session` is still `None`); replayed once sign-in finishes.
-    pending_notification_thread: Option<String>,
+    /// Per-account conversations already announced (keyed by lowercased email).
+    /// Each entry maps `thread_id -> (message_count, last_message_at)` so new replies
+    /// inside an existing conversation are also announced. Missing key = baseline pending.
+    notify_known: HashMap<String, HashMap<String, (u32, Timestamp)>>,
+    /// Cached Gmail clients for non-active signed-in accounts so foreground polling
+    /// notifies about every logged-in mailbox, not only the currently open one.
+    background_clients: HashMap<String, GmailClient>,
+    /// Accounts with a notification check currently in flight (keyed by lowercased email).
+    notify_in_flight: HashSet<String>,
+    /// Consecutive signed-out responses per secondary account so a revoked account backs
+    /// off without interrupting the active session or other logged-in accounts.
+    background_signed_out: HashMap<String, u32>,
+    /// Set from `crate::ipc::take_pending_open_target` at start-up or when clicking a
+    /// notification for another account while switching; replayed once that session is ready.
+    pending_notification_target: Option<(Option<String>, String)>,
 }
 
 #[derive(Debug)]
@@ -393,8 +402,23 @@ pub enum WindowInput {
         signed_out: bool,
     },
     // M5: notifications
-    NotifyChecked(Vec<ThreadSummary>),
-    NotificationClicked(String),
+    BackgroundClientReady {
+        account: String,
+        client: GmailClient,
+    },
+    NotifyChecked {
+        account: String,
+        threads: Vec<ThreadSummary>,
+    },
+    NotifyCheckFailed {
+        account: String,
+        signed_out: bool,
+        message: String,
+    },
+    NotificationClicked {
+        account: Option<String>,
+        thread: String,
+    },
     OpenSnooze(OverlayTarget),
     OpenLabels(OverlayTarget),
     NeedSenderPhoto(String),
@@ -657,7 +681,7 @@ impl Window {
         self.snoozes = SnoozeStore::default();
         self.waking = false;
         self.last_undo = None;
-        self.notify_known = None;
+        self.notify_in_flight.clear();
         if let Some(timer) = self.snooze_timer.take() {
             timer.abort();
         }
@@ -1562,32 +1586,150 @@ impl Window {
 
     // ---- notifications ---------------------------------------------------------------
 
-    /// Fetches the newest unread inbox mail; `NotifyChecked` announces what is new.
+    /// Removes all in-memory notification state for `email` (sign-out or expired token).
+    fn drop_notify_state(&mut self, email: &str) {
+        let key = email.trim().to_ascii_lowercase();
+        self.notify_known.remove(&key);
+        self.background_clients.remove(&key);
+        self.notify_in_flight.remove(&key);
+        self.background_signed_out.remove(&key);
+    }
+
+    /// Fetches the newest unread inbox mail for *every* signed-in account so notifications
+    /// arrive even from accounts that are not currently open in the window.
     fn check_notifications(&mut self, sender: &Tx) {
         if !self.config.notifications.enabled {
-            self.notify_known = None; // re-baseline when switched on again
+            self.notify_known.clear(); // re-baseline when switched on again
+            self.notify_in_flight.clear();
             return;
         }
-        let Some(session) = self.session.clone() else {
+        let accounts = self.config.all_accounts();
+        if accounts.is_empty() {
             return;
-        };
+        }
+        let active_keys: HashSet<String> = accounts
+            .iter()
+            .map(|e| e.trim().to_ascii_lowercase())
+            .collect();
+        self.notify_known.retain(|k, _| active_keys.contains(k));
+        self.background_clients.retain(|k, _| active_keys.contains(k));
+        self.notify_in_flight.retain(|k| active_keys.contains(k));
+        self.background_signed_out.retain(|k, _| active_keys.contains(k));
+
         let query = ThreadQuery::unread_inbox(self.config.notifications.scope);
-        let input = Self::input(sender);
-        crate::platform::spawn(async move {
-            match session
-                .client
-                .list_thread_page(&query, &session.account.email_address)
-                .await
-            {
-                Ok(page) => input.emit(WindowInput::NotifyChecked(page.threads)),
-                Err(error) if error.is_signed_out() => {
-                    input.emit(WindowInput::SessionExpired(error.user_message()))
-                }
-                Err(error) => {
-                    tracing::debug!(error = %error.user_message(), "new-mail check failed")
-                }
+        let active_session = self.session.clone();
+        let env_oauth = Config::env_oauth_client();
+        let file_oauth = self.config.file_oauth_client();
+        let fallback_oauth = self.oauth.clone();
+
+        for email in accounts {
+            let key = email.trim().to_ascii_lowercase();
+            if self.notify_in_flight.contains(&key) {
+                continue;
             }
-        });
+            let is_active = active_session
+                .as_ref()
+                .is_some_and(|s| s.account.email_address.eq_ignore_ascii_case(&email));
+            let known_client = if is_active {
+                active_session.as_ref().map(|s| s.client.clone())
+            } else {
+                self.background_clients.get(&key).cloned()
+            };
+
+            if let Some(client) = known_client {
+                self.notify_in_flight.insert(key);
+                let query = query.clone();
+                let input = Self::input(sender);
+                crate::platform::spawn(async move {
+                    match client.list_thread_page(&query, &email).await {
+                        Ok(page) => input.emit(WindowInput::NotifyChecked {
+                            account: email,
+                            threads: page.threads,
+                        }),
+                        Err(error) => input.emit(WindowInput::NotifyCheckFailed {
+                            account: email,
+                            signed_out: error.is_signed_out(),
+                            message: error.user_message(),
+                        }),
+                    }
+                });
+            } else if !is_active {
+                // Avoid hammering a revoked secondary account on every poll tick.
+                if self.background_signed_out.get(&key).copied().unwrap_or(0) >= 20 {
+                    continue;
+                }
+                self.notify_in_flight.insert(key);
+                let query = query.clone();
+                let env_oauth = env_oauth.clone();
+                let file_oauth = file_oauth.clone();
+                let fallback_oauth = fallback_oauth.clone();
+                let input = Self::input(sender);
+                crate::platform::spawn(async move {
+                    let resolved =
+                        credential_store::resolve_for(Some(&email), env_oauth, file_oauth).await;
+                    let Some(oauth) = resolved.client.or(fallback_oauth) else {
+                        input.emit(WindowInput::NotifyCheckFailed {
+                            account: email,
+                            signed_out: false,
+                            message: "no OAuth client configured for account".to_owned(),
+                        });
+                        return;
+                    };
+                    let refresh_token = match token_store::load(&email).await {
+                        Ok(Some(token)) => token,
+                        Ok(None) => {
+                            input.emit(WindowInput::NotifyCheckFailed {
+                                account: email,
+                                signed_out: true,
+                                message: "no stored credential for account".to_owned(),
+                            });
+                            return;
+                        }
+                        Err(error) => {
+                            input.emit(WindowInput::NotifyCheckFailed {
+                                account: email,
+                                signed_out: false,
+                                message: error.to_string(),
+                            });
+                            return;
+                        }
+                    };
+                    let http = match build_http_client() {
+                        Ok(http) => http,
+                        Err(error) => {
+                            input.emit(WindowInput::NotifyCheckFailed {
+                                account: email,
+                                signed_out: false,
+                                message: error.to_string(),
+                            });
+                            return;
+                        }
+                    };
+                    let client = GmailClient::new_for_account(
+                        http,
+                        oauth,
+                        refresh_token,
+                        None,
+                        Some(email.clone()),
+                    );
+                    input.emit(WindowInput::BackgroundClientReady {
+                        account: email.clone(),
+                        client: client.clone(),
+                    });
+                    match client.list_thread_page(&query, &email).await {
+                        Ok(page) => input.emit(WindowInput::NotifyChecked {
+                            account: email,
+                            threads: page.threads,
+                        }),
+                        Err(error) => input.emit(WindowInput::NotifyCheckFailed {
+                            account: email,
+                            signed_out: error.is_signed_out(),
+                            message: error.user_message(),
+                        }),
+                    }
+                });
+            }
+        }
     }
 
     // ---- keyboard --------------------------------------------------------------------
@@ -1955,19 +2097,42 @@ impl Window {
                         }
                     });
                 }
+                let ready_email = session.account.email_address.clone();
+                let ready_key = ready_email.trim().to_ascii_lowercase();
+                // Keep a warm client so if the user switches away later, this account
+                // keeps receiving notifications without re-reading the keyring.
+                self.background_clients
+                    .insert(ready_key.clone(), session.client.clone());
+                self.background_signed_out.remove(&ready_key);
                 self.session = Some(session);
                 self.start_poller(&sender);
                 self.start_snooze_timer(&sender); // its first tick also wakes anything overdue
-                self.notify_known = None; // the first check only records what is already there
                 self.check_notifications(&sender);
                 self.load_labels(&sender);
                 self.reload(&sender);
                 self.load_accounts(&sender);
                 self.refresh_avatar(&sender);
-                // A notification click (or `crate::ipc::take_pending_open` at start-up)
-                // arrived before there was a session to open it with; do it now.
-                if let Some(thread) = self.pending_notification_thread.take() {
-                    self.open_conversation(ThreadId::new(thread), &sender);
+                // A notification click (or `crate::ipc::take_pending_open_target` at start-up)
+                // arrived before this session was ready; switch account if needed or open now.
+                if let Some((target_account, thread)) = self.pending_notification_target.take() {
+                    let wrong_account = target_account
+                        .as_deref()
+                        .is_some_and(|acct| !acct.eq_ignore_ascii_case(&ready_email));
+                    if wrong_account {
+                        if let Some(acct) = target_account.clone() {
+                            if self
+                                .config
+                                .all_accounts()
+                                .iter()
+                                .any(|a| a.eq_ignore_ascii_case(&acct))
+                            {
+                                self.pending_notification_target = Some((target_account, thread));
+                                sender.emit(WindowInput::SwitchAccount(acct));
+                            }
+                        }
+                    } else if !thread.is_empty() {
+                        self.open_conversation(ThreadId::new(thread), &sender);
+                    }
                 }
             }
             WindowInput::SessionFailed { message, silent } => {
@@ -1992,6 +2157,7 @@ impl Window {
                 }
                 self.clear_session(SignInState::Idle, false, true);
                 if let Some(email) = signed_out {
+                    self.drop_notify_state(&email);
                     self.config.forget_account(&email);
                     let gone = email.clone();
                     let remaining = self.config.accounts.clone();
@@ -2110,6 +2276,7 @@ impl Window {
                 self.load_accounts(&sender);
             }
             WindowInput::AccountGone(email) => {
+                self.drop_notify_state(&email);
                 self.config.forget_account(&email);
                 self.persist();
                 self.load_accounts(&sender);
@@ -2514,6 +2681,9 @@ impl Window {
                 let Some(session) = self.session.clone() else {
                     return;
                 };
+                // Always poll notifications for all signed-in accounts on every tick,
+                // regardless of whether the active account is busy, unchanged, or open on a thread.
+                self.check_notifications(&sender);
                 // The view is still filling in: a refresh now would only cancel that work.
                 if self.is_loading_first_page() {
                     return;
@@ -2729,7 +2899,8 @@ impl Window {
                 SettingsOutput::Notifications(settings) => {
                     self.config.notifications = settings;
                     self.persist();
-                    self.notify_known = None; // a changed scope starts from a fresh baseline
+                    self.notify_known.clear(); // a changed scope starts from a fresh baseline
+                    self.notify_in_flight.clear();
                     self.check_notifications(&sender);
                 }
                 SettingsOutput::Background(on) => {
@@ -2870,24 +3041,112 @@ impl Window {
             }
 
             // ---- notifications ----
-            WindowInput::NotifyChecked(threads) => {
-                let settings = self.config.notifications.clone();
-                match self.notify_known.as_mut() {
-                    // First look: remember what is already unread, announce nothing.
-                    None => {
-                        let mut known = HashSet::new();
-                        notify::remember(&mut known, &threads);
-                        self.notify_known = Some(known);
+            WindowInput::BackgroundClientReady { account, client } => {
+                let key = account.trim().to_ascii_lowercase();
+                if self
+                    .config
+                    .all_accounts()
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&account))
+                {
+                    self.background_clients.insert(key, client);
+                }
+            }
+            WindowInput::NotifyCheckFailed {
+                account,
+                signed_out,
+                message,
+            } => {
+                let key = account.trim().to_ascii_lowercase();
+                self.notify_in_flight.remove(&key);
+                let is_active = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.account.email_address.eq_ignore_ascii_case(&account));
+                if signed_out {
+                    if is_active {
+                        sender.emit(WindowInput::SessionExpired(message));
+                    } else {
+                        let strikes = self.background_signed_out.entry(key.clone()).or_insert(0);
+                        *strikes += 1;
+                        tracing::warn!(
+                            account = %account,
+                            strikes = *strikes,
+                            "secondary account notification check rejected as signed out"
+                        );
+                        if *strikes >= 20 {
+                            self.background_clients.remove(&key);
+                            self.notify_known.remove(&key);
+                        }
                     }
-                    Some(known) => {
-                        let notices = notify::notices(
-                            &notify::new_arrivals(known, &threads, &settings.blacklist),
+                } else {
+                    tracing::debug!(
+                        account = %account,
+                        error = %message,
+                        "new-mail check failed"
+                    );
+                }
+            }
+            WindowInput::NotifyChecked { account, threads } => {
+                let key = account.trim().to_ascii_lowercase();
+                self.notify_in_flight.remove(&key);
+                self.background_signed_out.remove(&key);
+                let settings = self.config.notifications.clone();
+                let is_active = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.account.email_address.eq_ignore_ascii_case(&account));
+                let show_account_label = self.config.all_accounts().len() > 1;
+                let is_candidate = |t: &ThreadSummary| t.unread && t.has_label("INBOX");
+                let current: HashMap<String, (u32, Timestamp)> = threads
+                    .iter()
+                    .filter(|t| is_candidate(t))
+                    .map(|t| {
+                        (
+                            t.id.as_str().to_owned(),
+                            (t.message_count, t.last_message_at),
+                        )
+                    })
+                    .collect();
+
+                match self.notify_known.get_mut(&key) {
+                    // First look for this account: remember what is already unread, announce nothing.
+                    None => {
+                        self.notify_known.insert(key, current);
+                    }
+                    Some(previous) => {
+                        let arrivals: Vec<&ThreadSummary> = threads
+                            .iter()
+                            .filter(|t| is_candidate(t))
+                            .filter(|t| match previous.get(t.id.as_str()) {
+                                None => true,
+                                Some(&(count, at)) => {
+                                    t.message_count > count || t.last_message_at > at
+                                }
+                            })
+                            .filter(|t| {
+                                !notify::is_blacklisted(&t.sender_emails, &settings.blacklist)
+                            })
+                            .collect();
+                        let notices = notify::notices_for_account(
+                            &arrivals,
+                            &account,
                             settings.content,
                             3,
+                            show_account_label,
                         );
-                        notify::remember(known, &threads);
-                        // While the window has focus the list refresh is notification enough.
-                        if settings.enabled && !self.window_active {
+                        previous.extend(current);
+                        if previous.len() > 4000 {
+                            let mut times: Vec<Timestamp> =
+                                previous.values().map(|seen| seen.1).collect();
+                            times.sort_unstable();
+                            let cutoff = times[times.len() - 2000];
+                            previous.retain(|_, seen| seen.1 >= cutoff);
+                        }
+                        // For the active account, focus suppresses redundant popups because
+                        // its list refreshes right in front of you. For *other* logged-in
+                        // accounts, always notify so messages arriving there are never missed.
+                        if settings.enabled && (!is_active || !self.window_active) {
                             for notice in &notices {
                                 self.send_notice(notice.clone());
                             }
@@ -2895,17 +3154,34 @@ impl Window {
                     }
                 }
             }
-            WindowInput::NotificationClicked(thread) => {
+            WindowInput::NotificationClicked { account, thread } => {
                 self.present_window();
-                if !thread.is_empty() {
-                    if self.session.is_some() {
+                let current_email = self
+                    .session
+                    .as_ref()
+                    .map(|s| s.account.email_address.clone());
+                let matches_current = match (&account, &current_email) {
+                    (Some(target), Some(current)) => target.eq_ignore_ascii_case(current),
+                    (None, Some(_)) => true,
+                    _ => false,
+                };
+                if matches_current {
+                    if !thread.is_empty() {
                         self.open_conversation(ThreadId::new(thread), &sender);
-                    } else {
-                        // Sign-in/session restore is still running (this is a fresh
-                        // launch): replayed once `WindowInput::SessionReady` sets
-                        // `self.session` (see below).
-                        self.pending_notification_thread = Some(thread);
                     }
+                } else if let Some(target_account) = account.clone() {
+                    if !self.composers.is_empty() {
+                        self.toast(&format!(
+                            "New message in {target_account} — close compose windows to switch"
+                        ));
+                    } else if self.session.is_some() {
+                        self.pending_notification_target = Some((account, thread));
+                        sender.emit(WindowInput::SwitchAccount(target_account));
+                    } else {
+                        self.pending_notification_target = Some((account, thread));
+                    }
+                } else if !thread.is_empty() {
+                    self.pending_notification_target = Some((None, thread));
                 }
             }
 
@@ -3004,8 +3280,8 @@ impl Window {
         theme::apply_color_scheme(ctx, config.color_scheme);
 
         let gui_lock = crate::ipc::hold_gui_lock();
-        let pending_notification_thread =
-            crate::ipc::take_pending_open().filter(|thread| !thread.is_empty());
+        let pending_notification_target = crate::ipc::take_pending_open_target()
+            .filter(|(acct, thread)| acct.is_some() || !thread.is_empty());
 
         let mut images = ImageCache::default();
         images.auto_load = config.auto_load_remote_images;
@@ -3057,8 +3333,11 @@ impl Window {
             waking: false,
             snooze_timer: None,
             last_undo: None,
-            notify_known: None,
-            pending_notification_thread,
+            notify_known: HashMap::new(),
+            background_clients: HashMap::new(),
+            notify_in_flight: HashSet::new(),
+            background_signed_out: HashMap::new(),
+            pending_notification_target,
             config,
             tx,
             rx,
@@ -3074,8 +3353,9 @@ impl Window {
 
     fn send_notice(&self, notice: notify::Notice) {
         let tx = self.tx.clone();
+        let account = notice.account.clone();
         services::notifications::send(notice, move |thread| {
-            tx.emit(WindowInput::NotificationClicked(thread));
+            tx.emit(WindowInput::NotificationClicked { account, thread });
         });
     }
 

@@ -127,6 +127,9 @@ pub struct Notice {
     pub key: String,
     pub title: String,
     pub body: String,
+    /// The account that received this mail (used to route clicks to the right mailbox and
+    /// isolate notification replacement keys across accounts).
+    pub account: Option<String>,
     /// The conversation to open when the notification is clicked.
     pub thread: Option<ThreadId>,
     /// Optional detected 4- or 6-digit verification code. NEVER formatted into `title` or
@@ -197,6 +200,7 @@ pub fn notices(
                     key: format!("thread-{}", thread.id),
                     title,
                     body,
+                    account: None,
                     thread: Some(thread.id.clone()),
                     otp_code,
                 }
@@ -231,9 +235,38 @@ pub fn notices(
         key: "new-mail".to_owned(),
         title: format!("{} new messages", arrivals.len()),
         body,
+        account: None,
         thread: None,
         otp_code: latest_otp,
     }]
+}
+
+/// Builds notices scoped to a specific signed-in `account`.
+///
+/// Keys are prefixed with the normalized account address so simultaneous notifications from
+/// different accounts never replace each other. When `show_account_label` is true (multiple
+/// accounts are signed in) and `content` is not [`NotifyContent::Hidden`], the derived
+/// display name (without `@`) is appended to the title so you can tell which mailbox
+/// received the message without leaking an email address in the popup.
+pub fn notices_for_account(
+    arrivals: &[&ThreadSummary],
+    account: &str,
+    content: NotifyContent,
+    max_individual: usize,
+    show_account_label: bool,
+) -> Vec<Notice> {
+    let account_key = account.trim().to_ascii_lowercase();
+    let label = (show_account_label && content != NotifyContent::Hidden)
+        .then(|| super::account::Account::from_email(account).display_name);
+    let mut list = notices(arrivals, content, max_individual);
+    for notice in &mut list {
+        notice.key = format!("acct-{account_key}-{}", notice.key);
+        notice.account = Some(account.to_owned());
+        if let Some(name) = &label {
+            notice.title = format!("{} · {name}", notice.title);
+        }
+    }
+    list
 }
 
 /// Announcement for snoozed conversations that came back.
@@ -246,6 +279,7 @@ pub fn wake_notice(count: usize) -> Notice {
             format!("{count} snoozed conversations are back in your inbox")
         },
         body: String::new(),
+        account: None,
         thread: None,
         otp_code: None,
     }
@@ -367,5 +401,22 @@ mod tests {
             "3 snoozed conversations are back in your inbox"
         );
         assert!(wake_notice(2).body.is_empty());
+    }
+
+    #[test]
+    fn notices_for_account_isolates_keys_and_respects_hidden_mode() {
+        let t = thread("a", "Ann", "Hi", true, true);
+        let one = [&t];
+        let work = &notices_for_account(&one, "work.box@example.com", NotifyContent::Full, 3, true)[0];
+        let home = &notices_for_account(&one, "home.box@example.com", NotifyContent::Full, 3, true)[0];
+        assert_ne!(work.key, home.key);
+        assert_eq!(work.account.as_deref(), Some("work.box@example.com"));
+        assert_eq!(work.title, "Ann · Work Box");
+        assert!(!work.title.contains('@'));
+
+        let hidden = &notices_for_account(&one, "work.box@example.com", NotifyContent::Hidden, 3, true)[0];
+        assert_eq!(hidden.title, "New message");
+        assert_eq!(hidden.body, "");
+        assert_eq!(hidden.account.as_deref(), Some("work.box@example.com"));
     }
 }
